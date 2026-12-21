@@ -20,4 +20,5 @@ export function findExactArticle(rawText: string): KaliArticle | null;
 export function getAllKaliArticles(): KaliArticle[];
 export function searchKaliKnowledge(query: string, limit?: number): KaliArticle[];
 export function tryAnswerCapital(rawText: string): { place: string; capital: string; reply: string } | null;
+export function expandPtSlangForMatch(text: string): string;
 export function extractEncyclopediaQuery(rawText: string): string | null;

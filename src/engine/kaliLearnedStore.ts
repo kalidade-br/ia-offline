@@ -9,7 +9,7 @@ export interface LearnedKnowledgeEntry {
   title: string;
   extract: string;
   url?: string;
-  source: 'wikipedia_pt' | 'wikipedia_en_pt' | 'wikcionario_pt' | 'manual';
+  source: 'wikipedia_pt' | 'wikipedia_en_pt' | 'wikcionario_pt' | 'duckduckgo' | 'manual';
   cachedAt: number;
 }
 
@@ -224,17 +224,21 @@ export async function exportEnrichedKaliChatDb(): Promise<boolean> {
       for (const item of learned) {
         insWiki.run([item.key, item.title, item.extract, item.url || '', item.cachedAt || Date.now()]);
         const srcLabel =
-          item.source === 'wikcionario_pt'
-            ? 'Wikcionário em português'
-            : item.source === 'wikipedia_en_pt'
-              ? 'Wikipédia em inglês (traduzida automaticamente para português)'
-              : 'Wikipédia em português';
+          item.source === 'duckduckgo'
+            ? 'DuckDuckGo (resumido em português claro)'
+            : item.source === 'wikcionario_pt'
+              ? 'Wikcionário em português'
+              : item.source === 'wikipedia_en_pt'
+                ? 'Wikipédia em inglês (traduzida automaticamente para português)'
+                : 'Wikipédia em português';
         const catLabel =
-          item.source === 'wikcionario_pt'
-            ? 'Dicionário Aprendido'
-            : item.source === 'wikipedia_en_pt'
-              ? 'Traduzido EN→PT'
-              : 'Aprendido da Wikipédia';
+          item.source === 'duckduckgo'
+            ? 'Resumo Web'
+            : item.source === 'wikcionario_pt'
+              ? 'Dicionário Aprendido'
+              : item.source === 'wikipedia_en_pt'
+                ? 'Traduzido EN→PT'
+                : 'Aprendido da Wikipédia';
         insEnc.run([
           `learned-${item.key.replace(/[^a-z0-9]+/g, '-').slice(0, 60)}`,
           catLabel,

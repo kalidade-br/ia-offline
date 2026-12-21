@@ -10,6 +10,7 @@ import {
   extractEncyclopediaQuery,
   findExactArticle,
 } from './_kaliKnowledgeBase.js';
+import { lookupLegalArticle } from './_kaliLegalArticles.js';
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const WIKI_TIMEOUT_MS = 5000;
@@ -257,6 +258,36 @@ async function fetchWiktionaryPt(query) {
   }
 }
 
+async function fetchDuckDuckGo(query) {
+  const clean = String(query || '').trim();
+  if (!clean || clean.length < 2) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WIKI_TIMEOUT_MS);
+  try {
+    const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(clean)}&format=json&no_html=1&skip_disambig=1&kl=br-pt`;
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      headers: { 'User-Agent': 'ForjaKaliChat/1.0 (offline-study-assistant)' },
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const text = typeof data?.AbstractText === 'string' && data.AbstractText.trim().length >= 30
+      ? data.AbstractText.trim()
+      : '';
+    if (!text) return null;
+    return {
+      title: data.Heading || clean,
+      extract: text,
+      url: data.AbstractURL || undefined,
+      source: 'duckduckgo',
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default async function handler(req, res) {
   setHeaders(res);
 
@@ -277,20 +308,20 @@ export default async function handler(req, res) {
           articlesCurated: KALI_ARTICLES.length,
           articlesWikipediaSeed: KALI_WIKI_SEED_COUNT,
           articlesEnTranslated: KALI_EN_WIKI_SEED_COUNT,
-          sources: ['kali_chat_pt.db', 'wikipedia_pt', 'wikipedia_en_pt', 'wikcionario_pt'],
+          sources: ['kali_chat_pt.db', 'duckduckgo', 'wikipedia_pt', 'wikipedia_en_pt', 'wikcionario_pt'],
           usage: {
-            message: 'eu quero a história de albert einstein',
+            message: 'receita de pão de queijo',
             history: [{ role: 'user', text: 'oi' }],
             useWikipedia: true,
           },
           examples: [
-            'eu tenho uma irmã',
-            'matemática',
-            'piu',
+            'receita de pão de queijo',
+            'treino para iniciantes',
+            'regras do vôlei',
+            'como guardar dinheiro',
             'qual a diferença entre pose e posse?',
-            'eu quero a história de albert einstein',
             'quanto é 20% de 350?',
-            'conta uma história no espaço',
+            'não entendi, explica mais fácil',
           ],
         },
         null,
@@ -318,15 +349,23 @@ export default async function handler(req, res) {
       return;
     }
 
-    // Se há consulta factual/enciclopédica e Wikipédia está ativa, tenta PT-BR -> EN (traduzido!) -> Wikcionário PT-BR
+    // Não busca online se o usuário está pedindo para simplificar/resumir a resposta anterior
+    const isMetaSimplify = /\b(n[aã]o\s+entendi|entendi\s+nada|explica\s+(?:melhor|mais\s+f[aá]cil|simples|de\s+novo)|como\s+assim|resume\s+isso|em\s+3\s+pontos)\b/i.test(message);
+
+    // Se há consulta factual e busca web está ativa, tenta múltiplas fontes:
+    // Wikipedia PT-BR -> DuckDuckGo Instant Answer -> Wikipedia EN (traduzida!) -> Wikcionário PT-BR
+    // Todas passam pelo simplificador/resumidor em português claro dentro de processKaliChatMessage!
     let wikiResult = null;
-    const wikiQuery = extractEncyclopediaQuery(message);
-    const localArt = findExactArticle(message);
+    const wikiQuery = isMetaSimplify ? null : extractEncyclopediaQuery(message);
+    const localArt = lookupLegalArticle(message) || findExactArticle(message);
     const explicitlyWantsWiki = /\b(wikipedia|wiki|pesquisa|busca|mais\s+detalhes|aprofund)\b/i.test(message);
 
     if (useWikipedia && wikiQuery && (!localArt || explicitlyWantsWiki)) {
       wikiResult = await fetchWikipediaPt(wikiQuery);
       if (wikiResult) wikiResult.source = 'wikipedia_pt';
+      if (!wikiResult) {
+        wikiResult = await fetchDuckDuckGo(wikiQuery);
+      }
       if (!wikiResult) {
         wikiResult = await fetchWikipediaEnTranslated(wikiQuery);
       }

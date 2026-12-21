@@ -4,6 +4,10 @@
 import { normalizePtChat } from './_ptMorphologyEngine.js';
 import { KALI_WIKI_SEED } from './_kaliWikiSeed.js';
 import { KALI_EN_WIKI_SEED } from './_kaliEnWikiSeed.js';
+import { RECIPES_AND_SPORTS_ARTICLES } from './_kaliRecipesSports.js';
+import { EVERYDAY_TOPICS_ARTICLES } from './_kaliTopicsExpansion.js';
+import { LAWS_ARTICLES } from './_kaliLawsData.js';
+import { LEGAL_NUMBERED_AS_ARTICLES } from './_kaliLegalArticles.js';
 
 export const KALI_WIKI_SEED_COUNT = KALI_WIKI_SEED.length;
 export const KALI_EN_WIKI_SEED_COUNT = KALI_EN_WIKI_SEED.length;
@@ -634,6 +638,10 @@ export const KALI_ARTICLES = [
       'O **amor** e a **amizade** são os vínculos que mais dão sentido à vida humana!\n- **Amizade verdadeira** se constrói com presença, risada, respeito e confiança — alguém com quem você pode ser você mesmo sem máscara.\n- **Amor** não é só sentimento: é cuidado diário, paciência, empatia e querer ver o outro bem.\n- Na ciência, vínculos de afeto liberam **ocitocina**, o chamado hormônio do bem-estar e da conexão!',
     followUps: ['Como estudar melhor', 'Me conta uma história bonita'],
   },
+  ...RECIPES_AND_SPORTS_ARTICLES,
+  ...EVERYDAY_TOPICS_ARTICLES,
+  ...LAWS_ARTICLES,
+  ...LEGAL_NUMBERED_AS_ARTICLES,
 ];
 
 // Histórias completas narradas e gerador de ficção sob medida!
@@ -724,47 +732,182 @@ const SEED_ALIASES = {
   'programa de computador': ['software'],
 };
 
-/**
- * Busca ESTRITA na enciclopédia offline (68 artigos aprofundados + 732 artigos reais da Wikipédia PT-BR = 800!).
- * Só retorna um artigo se a entidade/tema específico realmente aparecer na mensagem —
- * jamais troca "Albert Einstein" por "História do Brasil".
- */
-export function findExactArticle(rawText) {
-  const norm = normalizePtChat(rawText);
-  if (!norm) return null;
+const SLANG_EXPANSIONS_MAP = {
+  pq: 'por que',
+  pk: 'por que',
+  cm: 'como',
+  cmg: 'comigo',
+  ctg: 'contigo',
+  oq: 'o que',
+  vc: 'voce',
+  vcs: 'voces',
+  tb: 'tambem',
+  tbm: 'tambem',
+  mt: 'muito',
+  mto: 'muito',
+  hj: 'hoje',
+  qnd: 'quando',
+  qdo: 'quando',
+  td: 'tudo',
+  tds: 'todos',
+  nd: 'nada',
+  fzr: 'fazer',
+  fzs: 'faz',
+  q: 'que',
+  d: 'de',
+  p: 'para',
+  pra: 'para',
+  pro: 'para',
+  eh: 'e',
+  pfv: 'por favor',
+  pf: 'por favor',
+  vdd: 'verdade',
+  msm: 'mesmo',
+  tmb: 'tambem',
+  qt: 'quanto',
+  qto: 'quanto',
+  blz: 'beleza',
+  agr: 'agora',
+  dp: 'depois',
+  dps: 'depois',
+};
 
-  let best = null;
-  let bestScore = 0;
+const MATCH_STOPWORDS = new Set([
+  'o', 'a', 'os', 'as', 'um', 'uma', 'uns', 'umas', 'de', 'do', 'da', 'dos', 'das',
+  'em', 'no', 'na', 'nos', 'nas', 'para', 'por', 'com', 'sem', 'sobre', 'entre',
+  'que', 'como', 'qual', 'quais', 'quando', 'onde', 'porque', 'meu', 'minha',
+  'seu', 'sua', 'me', 'te', 'eu', 'voce', 'ele', 'ela', 'fala', 'conta', 'diz',
+  'explica', 'ensina', 'quero', 'saber', 'fazer', 'faz', 'receita', 'dica', 'dicas',
+  'pode', 'ser', 'esta', 'estar', 'tem', 'ter', 'foi', 'muito', 'mais', 'bom', 'boa',
+  'jeito', 'simples', 'facil', 'resumo', 'resume', 'curiosidade', 'curiosidades',
+  'serve', 'funciona', 'tambem', 'agora', 'hoje', 'por', 'favor', 'tudo', 'isso',
+  'algo', 'aqui', 'voce', 'monta', 'montar', 'melhor',
+]);
 
-  const evalArticle = (art, bonus) => {
-    const kws = [...art.keywords];
-    for (const k of art.keywords) {
+export function expandPtSlangForMatch(text) {
+  const norm = normalizePtChat(text);
+  if (!norm) return '';
+  return norm
+    .replace(/[^a-z0-9%\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => SLANG_EXPANSIONS_MAP[w] || w)
+    .join(' ')
+    .trim();
+}
+
+function singularizeSoft(word) {
+  if (word.length <= 3) return word;
+  if (word.endsWith('oes') || word.endsWith('aes')) return `${word.slice(0, -3)}ao`;
+  if (word.endsWith('eis')) return `${word.slice(0, -3)}el`;
+  if (word.endsWith('is') && word.length > 4) return `${word.slice(0, -2)}l`;
+  if (word.endsWith('ns')) return `${word.slice(0, -2)}m`;
+  if (word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
+  return word;
+}
+
+let _keywordIndex = null;
+let _curatedStemIndex = null;
+
+function ensureKnowledgeIndex() {
+  if (_keywordIndex) return;
+  const idx = new Map();
+  const curatedStems = [];
+
+  const registerArt = (art, bonus) => {
+    const kws = [...(art.keywords || [])];
+    for (const k of art.keywords || []) {
       const extra = SEED_ALIASES[normalizePtChat(k)];
       if (extra) kws.push(...extra);
     }
     for (const kw of kws) {
-      const kNorm = normalizePtChat(kw);
+      const kNorm = expandPtSlangForMatch(kw);
       if (kNorm.length < 2) continue;
-      // Evita disparos acidentais de palavras curtas/genéricas em frases pessoais ou conversas casuais
-      if (bonus === 0 && !kNorm.includes(' ') && AMBIGUOUS_SEED_SINGLE_WORDS.has(kNorm)) {
-        const isExplicitAsk = /\b(o\s+que\s+e|sobre|fala\s+d|explica|historia\s+d|curiosidade|wiki|estuda|significa)\b/.test(norm)
-          || norm.trim() === kNorm;
-        if (!isExplicitAsk) continue;
+      const score = kNorm.length * 10 + (kNorm.includes(' ') ? 30 : 0) + bonus;
+      const prev = idx.get(kNorm);
+      if (!prev || score > prev.score) {
+        idx.set(kNorm, {
+          art,
+          bonus,
+          score,
+          isAmbiguousSingle: bonus === 0 && !kNorm.includes(' ') && AMBIGUOUS_SEED_SINGLE_WORDS.has(kNorm),
+        });
       }
-      const rx = new RegExp(`(^|[^a-z0-9])${kNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z0-9]|$)`);
-      if (rx.test(norm)) {
-        const score = kNorm.length * 10 + (kNorm.includes(' ') ? 30 : 0) + bonus;
-        if (score > bestScore) {
-          bestScore = score;
-          best = art;
-        }
+    }
+    if (bonus > 0) {
+      const titleStems = expandPtSlangForMatch(art.title)
+        .split(/\s+/)
+        .filter((w) => w.length >= 3 && !MATCH_STOPWORDS.has(w))
+        .map(singularizeSoft);
+      if (titleStems.length >= 2) {
+        curatedStems.push({ art, bonus, titleStems });
       }
     }
   };
 
-  for (const art of KALI_ARTICLES) evalArticle(art, 15);
-  for (const seed of KALI_WIKI_SEED) evalArticle(seed, 0);
-  for (const enSeed of KALI_EN_WIKI_SEED) evalArticle(enSeed, 2);
+  for (const art of KALI_ARTICLES) registerArt(art, 24);
+  for (const enSeed of KALI_EN_WIKI_SEED) registerArt(enSeed, 2);
+  for (const seed of KALI_WIKI_SEED) registerArt(seed, 0);
+
+  _keywordIndex = idx;
+  _curatedStemIndex = curatedStems;
+}
+
+/**
+ * Busca INDEXADA ultra rápida na enciclopédia offline (140 guias práticos + 4.500+ artigos reais da Wikipédia PT-BR).
+ * Usa índice n-gram em memória (< 1 ms mesmo com milhares de artigos!) + expansão de gírias + match semântico por tokens.
+ */
+export function findExactArticle(rawText) {
+  const norm = expandPtSlangForMatch(rawText);
+  if (!norm) return null;
+  ensureKnowledgeIndex();
+
+  const words = norm.split(/\s+/).filter(Boolean);
+  const maxN = Math.min(6, words.length);
+  const isExplicitAsk = /\b(o\s+que\s+e|sobre|fala\s+d|explica|historia\s+d|curiosidade|wiki|estuda|significa|receita|como\s+fazer|para\s+que\s+serve)\b/.test(norm);
+
+  let best = null;
+  let bestScore = 0;
+
+  // 1. Lookup O(1) por n-grama exato (1 até 6 palavras seguidas)
+  for (let len = maxN; len >= 1; len--) {
+    for (let i = 0; i <= words.length - len; i++) {
+      const phrase = words.slice(i, i + len).join(' ');
+      const hit = _keywordIndex.get(phrase);
+      if (!hit) continue;
+      if (hit.isAmbiguousSingle && !isExplicitAsk && norm !== phrase) continue;
+      if (hit.score > bestScore) {
+        bestScore = hit.score;
+        best = hit.art;
+      }
+    }
+  }
+
+  // 2. Fallback rápido no título/keyword completo se a pergunta for uma frase muito longa com >6 palavras
+  if (!best && words.length > 6) {
+    const directHit = _keywordIndex.get(norm);
+    if (directHit) {
+      best = directHit.art;
+      bestScore = directHit.score;
+    }
+  }
+
+  // 3. Matching semântico por tokens (apenas nos 140 guias curados ricos!)
+  const normTokens = words.filter((w) => w.length >= 2 && !MATCH_STOPWORDS.has(w));
+  if (normTokens.length >= 1) {
+    const normStemSet = new Set(normTokens.map(singularizeSoft));
+    for (const entry of _curatedStemIndex) {
+      const hits = entry.titleStems.filter((s) => normStemSet.has(s));
+      const ratio = hits.length / entry.titleStems.length;
+      if ((hits.length >= 2 && ratio >= 0.6) || (hits.length === entry.titleStems.length && hits.length >= 2)) {
+        const score = hits.length * 28 + Math.round(ratio * 25) + entry.bonus;
+        if (score > bestScore) {
+          bestScore = score;
+          best = entry.art;
+        }
+      }
+    }
+  }
 
   if (!best) return null;
   return {
@@ -900,12 +1043,17 @@ export function extractEncyclopediaQuery(rawText) {
   const patterns = [
     /(?:a\s+hist[oó]ria\s+(?:do|da|de|dos|das)|hist[oó]ria\s+(?:do|da|de|dos|das))\s+(.+?)[?.!]*$/i,
     /(?:capital\s+(?:do|da|de|dos|das))\s+(.+?)[?.!]*$/i,
+    /(?:receita\s+(?:de|do|da|d)|como\s+(?:fazer|faz|preparar|preparo|cozinhar))\s+(?:um\s+|uma\s+|o\s+|a\s+)?(.+?)[?.!]*$/i,
+    /(?:treino\s+(?:de|do|da|para|pra)|como\s+treinar)\s+(?:o\s+|a\s+|os\s+|as\s+)?(.+?)[?.!]*$/i,
+    /(?:regras\s+(?:do|da|de|dos|das))\s+(.+?)[?.!]*$/i,
+    /(?:(?:para|pra)\s+que\s+serve|benef[ií]cios?\s+(?:do|da|de|dos|das))\s+(?:o\s+|a\s+|os\s+|as\s+)?(.+?)[?.!]*$/i,
+    /(?:dicas?\s+(?:de|do|da|para|pra))\s+(.+?)[?.!]*$/i,
     /(?:onde\s+(?:fica|ficava|nasceu|morreu|esta|est[aá]|surgiu))\s+(?:o|a|os|as)?\s*(.+?)[?.!]*$/i,
     /(?:quando\s+(?:foi|aconteceu|nasceu|morreu|surgiu|comecou|come[cç]ou|terminou|descobriram|inventaram))\s+(?:o|a|os|as)?\s*(.+?)[?.!]*$/i,
-    /(?:como\s+(?:funciona|funcionam|surgiu|nasceu|acontece|se\s+forma|se\s+faz|fazer))\s+(?:o|a|os|as|um|uma)?\s*(.+?)[?.!]*$/i,
+    /(?:como\s+(?:funciona|funcionam|surgiu|nasceu|acontece|se\s+forma|se\s+faz|fazer|tirar|cuidar|economizar|estudar|aprender|limpar))\s+(?:o|a|os|as|um|uma)?\s*(.+?)[?.!]*$/i,
     /(?:por\s*que|porque|pq)\s+(.+?)[?.!]*$/i,
     /(?:quem\s+(?:foi|[eé]|eh|era|s[aã]o|criou|inventou|descobriu|escreveu|pintou|dirigiu))\s+(?:o|a|os|as)?\s*(.+?)[?.!]*$/i,
-    /(?:me\s+(?:fala|fale|conta|conte|diz|diga|explica|explique|ensina|ensine|resume|resuma)|fale?\s+sobre|fala\s+(?:sobre|d[eao]|dos|das)|conta\s+sobre|explica\s+(?:sobre\s+|o\s+que\s+(?:[eé]|eh)\s+)?|o\s+que\s+(?:[eé]|eh|s[aã]o|foi|significa|quer\s+dizer)|pesquisa(?:r)?\s+(?:sobre\s+)?|busca(?:r)?\s+(?:na\s+wiki(?:p[eé]dia)?\s+)?(?:sobre\s+)?|wiki(?:p[eé]dia)?\s+(?:de|do|da|sobre)?|sabe\s+(?:algo\s+)?sobre|conhece|curiosidades?\s+(?:sobre|do|da|de)|resumo\s+(?:de|do|da|sobre)|fatos?\s+(?:sobre|do|da|de))\s+(.+?)[?.!]*$/i,
+    /(?:me\s+(?:fala|fale|conta|conte|diz|diga|explica|explique|ensina|ensine|resume|resuma)|fale?\s+sobre|fala\s+(?:sobre|d[eao]|dos|das)|conta\s+sobre|explica\s+(?:sobre\s+|o\s+que\s+(?:[eé]|eh)\s+)?|o\s+que\s+(?:[eé]|eh|s[aã]o|foi|significa|quer\s+dizer)|oq\s+(?:[eé]|eh|s[aã]o)|pesquisa(?:r)?\s+(?:sobre\s+)?|busca(?:r)?\s+(?:na\s+wiki(?:p[eé]dia)?\s+)?(?:sobre\s+)?|wiki(?:p[eé]dia)?\s+(?:de|do|da|sobre)?|sabe\s+(?:algo\s+)?sobre|conhece|curiosidades?\s+(?:sobre|do|da|de)|resumo\s+(?:de|do|da|sobre)|fatos?\s+(?:sobre|do|da|de))\s+(.+?)[?.!]*$/i,
     /(?:quero\s+(?:saber|aprender|conhecer|estudar|entender)\s+(?:mais\s+)?(?:sobre\s+|a\s+hist[oó]ria\s+d[eao]\s+|o\s+que\s+[eé]\s+)?)(.+?)[?.!]*$/i,
     /(?:qual\s+(?:[eé]|eh|foi|s[aã]o)\s+(?:a|o|as|os)\s+)(.+?)[?.!]*$/i,
   ];

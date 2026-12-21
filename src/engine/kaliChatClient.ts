@@ -1,5 +1,6 @@
 import { processKaliChatMessage, type KaliChatResult } from '../../api/_kaliChatCore.js';
 import { extractEncyclopediaQuery, findExactArticle } from '../../api/_kaliKnowledgeBase.js';
+import { lookupLegalArticle } from '../../api/_kaliLegalArticles.js';
 import { ForjaDatabase, normalizePt } from './sqliteStore';
 import {
   exportEnrichedKaliChatDb,
@@ -278,12 +279,26 @@ export async function runKaliChatTurn(params: {
   const { message, history, db, useWikipedia } = params;
   const dictLookup = createSqliteDictLookup(db);
 
-  const isFollowUp = /^\s*(conta\s+mais|fala\s+mais|mais\s+detalhes|me\s+conta\s+mais\s+curiosidades|e\s+mais\??|resume\s+isso.*|aprofund.*)\s*$/i.test(message);
+  const isMetaSimplify =
+    /\b(n[aã]o\s+entendi|entendi\s+nada|nada\s+ver|explica\s+(?:melhor|mais\s+f[aá]cil|simples|de\s+novo|direito)|fala\s+(?:mais\s+f[aá]cil|simples|portugu[eê]s\s+claro)|como\s+assim|mais\s+f[aá]cil|traduz\s+isso)\b/i.test(message) ||
+    /^\s*(?:(?:resume|resuma|resumo)(?:\s+(?:isso|tudo|ai|aí|em\s+\d+\s+pontos))?|mais\s+curto|em\s+\d+\s+pontos|\d+\s+pontos|direto\s+ao\s+ponto)[?.! ]*$/i.test(message);
+
+  // Se o usuário pediu para simplificar/resumir a resposta anterior, processa direto localmente!
+  if (isMetaSimplify) {
+    return processKaliChatMessage({
+      message,
+      history,
+      wikiResult: null,
+      externalDictLookup: dictLookup,
+    });
+  }
+
+  const isFollowUp = /^\s*(conta\s+mais|fala\s+mais|mais\s+detalhes|me\s+conta\s+mais\s+curiosidades|e\s+mais\??|aprofund.*)\s*$/i.test(message);
   const lastTopic = isFollowUp ? getLastTopicFromHistory(history) : null;
   const rawWikiQuery = extractEncyclopediaQuery(message) || lastTopic;
   const wikiQuery = rawWikiQuery ? rawWikiQuery.trim() : null;
   const wikiKey = wikiQuery ? normalizePt(wikiQuery) : null;
-  const localArt = findExactArticle(message);
+  const localArt = lookupLegalArticle(message) || findExactArticle(message);
   const explicitlyWantsWiki =
     isFollowUp ||
     /\b(wikipedia|wiki|pesquisa|busca|mais\s+detalhes|aprofund)\b/i.test(message);
@@ -308,20 +323,23 @@ export async function runKaliChatTurn(params: {
         const ctype = resp.headers.get('content-type') || '';
         if (ctype.includes('application/json')) {
           const apiJson = (await resp.json()) as KaliChatResult;
-          if (apiJson && apiJson.ok && apiJson.wikiUsed && apiJson.reply && wikiKey) {
+          if (apiJson && apiJson.ok && (apiJson.wikiUsed || apiJson.source === 'duckduckgo') && apiJson.reply && wikiKey) {
             const firstBold = apiJson.reply.match(/^\*\*([^*]+)\*\*/);
             const cleanExtract = apiJson.reply
               .replace(/^\*\*[^*]+\*\*\s*\n\n/, '')
-              .replace(/\n\n\*Fonte:[\s\S]*$/, '')
+              .replace(/\n\n\*(?:Fonte:|Resumo |Definição )[\s\S]*$/, '')
               .trim();
             const title = firstBold ? firstBold[1] : wikiQuery;
+            const isDdg = apiJson.source === 'duckduckgo';
             const isWikt = apiJson.source === 'wikcionario_pt' || /\(Wikcionário\)/i.test(title);
             const isEn = apiJson.source === 'wikipedia_en_pt';
-            const srcType: 'wikipedia_pt' | 'wikipedia_en_pt' | 'wikcionario_pt' = isEn
-              ? 'wikipedia_en_pt'
-              : isWikt
-                ? 'wikcionario_pt'
-                : 'wikipedia_pt';
+            const srcType: 'wikipedia_pt' | 'wikipedia_en_pt' | 'wikcionario_pt' | 'duckduckgo' = isDdg
+              ? 'duckduckgo'
+              : isEn
+                ? 'wikipedia_en_pt'
+                : isWikt
+                  ? 'wikcionario_pt'
+                  : 'wikipedia_pt';
             await saveLearnedEntry({
               key: wikiKey,
               title,

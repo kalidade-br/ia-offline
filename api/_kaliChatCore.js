@@ -11,11 +11,17 @@ import {
   CLASSIC_STORIES,
   JOKES,
   RIDDLES,
+  expandPtSlangForMatch,
   extractEncyclopediaQuery,
   findExactArticle,
   generateOriginalStory,
   tryAnswerCapital,
 } from './_kaliKnowledgeBase.js';
+import {
+  simplifyPreviousReply,
+  summarizeAndSimplify,
+} from './_textSimplifier.js';
+import { lookupLegalArticle } from './_kaliLegalArticles.js';
 
 export const KALI_CHAT_MODEL_INFO = {
   id: 'kali-chat-100m.db',
@@ -187,6 +193,143 @@ export function solveChatMath(rawText) {
   return null;
 }
 
+/**
+ * Calculadoras e conversores úteis do dia a dia (unidades, IMC, água por dia, desconto/aumento, tempo de viagem).
+ */
+function solvePracticalCalculators(rawText) {
+  // Usa normalizePtChat (preserva pontos e vírgulas decimais como 1.75 ou 1,75!)
+  const norm = normalizePtChat(rawText)
+    .replace(/\bpra\b/g, 'para')
+    .replace(/\bqto\b|\bqt\b/g, 'quanto');
+
+  // Desconto de X% em Y
+  const disc = norm.match(/desconto\s+(?:de\s+)?(\d+(?:[.,]\d+)?)\s*%\s+(?:em|de|no|na|sobre)\s+(?:r\$\s*)?(\d+(?:[.,]\d+)?)/);
+  if (disc) {
+    const p = Number(disc[1].replace(',', '.'));
+    const val = Number(disc[2].replace(',', '.'));
+    const off = (p / 100) * val;
+    return {
+      expr: `${val} - ${p}%`,
+      reply: `Com **${fmtNum(p)}% de desconto** em **R$ ${fmtNum(val)}**:\n- Você economiza **R$ ${fmtNum(off)}**\n- Valor final: **R$ ${fmtNum(val - off)}**`,
+    };
+  }
+
+  // Aumento de X% em Y
+  const inc = norm.match(/aumento\s+(?:de\s+)?(\d+(?:[.,]\d+)?)\s*%\s+(?:em|de|no|na|sobre)\s+(?:r\$\s*)?(\d+(?:[.,]\d+)?)/);
+  if (inc) {
+    const p = Number(inc[1].replace(',', '.'));
+    const val = Number(inc[2].replace(',', '.'));
+    const add = (p / 100) * val;
+    return {
+      expr: `${val} + ${p}%`,
+      reply: `Com **${fmtNum(p)}% de aumento** sobre **${fmtNum(val)}**:\n- Acréscimo: **${fmtNum(add)}**\n- Novo valor: **${fmtNum(val + add)}**`,
+    };
+  }
+
+  // IMC (preserva decimais como 1.75m / 1,75m / 175cm)
+  if (/\bimc\b/.test(norm)) {
+    const nums = norm.match(/(\d+(?:[.,]\d+)?)/g);
+    if (nums && nums.length >= 2) {
+      let a = Number(nums[0].replace(',', '.'));
+      let b = Number(nums[1].replace(',', '.'));
+      let peso = a;
+      let altura = b;
+      if (a < 3 && b > 20) { altura = a; peso = b; }
+      if (altura > 3) altura = altura / 100; // ex: 175 cm -> 1.75 m
+      if (peso >= 20 && peso <= 300 && altura >= 1.0 && altura <= 2.5) {
+        const imc = peso / (altura * altura);
+        const faixa =
+          imc < 18.5 ? 'abaixo do peso' :
+          imc < 25 ? 'peso adequado' :
+          imc < 30 ? 'sobrepeso' : 'obesidade';
+        return {
+          expr: `IMC (${peso}kg / ${altura}m²)`,
+          reply: `Seu **IMC** é **${fmtNum(Number(imc.toFixed(1)))}** (classificação geral: **${faixa}**).\n\n*Lembrete: o IMC não diferencia músculo de gordura — para avaliação completa, vale conversar com nutricionista ou médico!*`,
+        };
+      }
+    }
+  }
+
+  // Quanta água beber por dia
+  if (/(?:quanta|quanto)\s+(?:de\s+)?agua/.test(norm)) {
+    const m = norm.match(/(\d+(?:[.,]\d+)?)\s*(?:kg|quilos?)?/);
+    if (m) {
+      const kg = Number(m[1].replace(',', '.'));
+      if (kg >= 15 && kg <= 250) {
+        const liters = (kg * 35) / 1000;
+        return {
+          expr: `Água/dia (${kg} kg × 35 ml)`,
+          reply: `Para **${fmtNum(kg)} kg**, a recomendação média é cerca de **${liters.toFixed(2).replace('.', ',')} litros de água por dia** (cerca de ${Math.round(liters / 0.25)} copos de 250 ml).\n\n*Se você treina forte ou está muito calor, vale beber um pouco mais!*`,
+        };
+      }
+    }
+  }
+
+  // Tempo de viagem: "120 km a 80 km/h"
+  const trip = norm.match(/(\d+(?:[.,]\d+)?)\s*km\s+(?:a|em)\s+(\d+(?:[.,]\d+)?)\s*km\/?h/);
+  if (trip) {
+    const dist = Number(trip[1].replace(',', '.'));
+    const speed = Number(trip[2].replace(',', '.'));
+    if (speed > 0 && dist > 0) {
+      const hrs = dist / speed;
+      const h = Math.floor(hrs);
+      const min = Math.round((hrs - h) * 60);
+      return {
+        expr: `${dist} km ÷ ${speed} km/h`,
+        reply: `Percorrendo **${fmtNum(dist)} km** a **${fmtNum(speed)} km/h**, a viagem leva cerca de **${h > 0 ? `${h}h ` : ''}${min} min** (sem contar paradas/trânsito).`,
+      };
+    }
+  }
+
+  // Conversões de temperatura e unidade
+  const conv = norm.match(/(-?\d+(?:[.,]\d+)?)\s*(celsius|°c|c|fahrenheit|°f|f|km|quilometros?|milhas?|kg|quilos?|lb|libras?|g|gramas?|litros?|l|ml|metros?|m|cm)\s+(?:para|em|->)\s+(celsius|°c|c|fahrenheit|°f|f|km|quilometros?|milhas?|kg|quilos?|lb|libras?|g|gramas?|litros?|l|ml|metros?|m|cm)\b/);
+  if (conv) {
+    const val = Number(conv[1].replace(',', '.'));
+    const normU = (u) => {
+      if (/celsius|°c|^c$/.test(u)) return 'c';
+      if (/fahrenheit|°f|^f$/.test(u)) return 'f';
+      if (/km|quilometro/.test(u)) return 'km';
+      if (/milha/.test(u)) return 'mi';
+      if (/kg|quilo/.test(u)) return 'kg';
+      if (/lb|libra/.test(u)) return 'lb';
+      if (/grama|^g$/.test(u)) return 'g';
+      if (/litro|^l$/.test(u)) return 'l';
+      if (/^ml$/.test(u)) return 'ml';
+      if (/metro|^m$/.test(u)) return 'm';
+      if (/^cm$/.test(u)) return 'cm';
+      return u;
+    };
+    const from = normU(conv[2]);
+    const to = normU(conv[3]);
+    const key = `${from}->${to}`;
+    const table = {
+      'c->f': () => [val * 9 / 5 + 32, '°F'],
+      'f->c': () => [(val - 32) * 5 / 9, '°C'],
+      'km->mi': () => [val * 0.621371, 'milhas'],
+      'mi->km': () => [val * 1.60934, 'km'],
+      'km->m': () => [val * 1000, 'm'],
+      'm->km': () => [val / 1000, 'km'],
+      'm->cm': () => [val * 100, 'cm'],
+      'cm->m': () => [val / 100, 'm'],
+      'kg->lb': () => [val * 2.20462, 'lb'],
+      'lb->kg': () => [val / 2.20462, 'kg'],
+      'kg->g': () => [val * 1000, 'g'],
+      'g->kg': () => [val / 1000, 'kg'],
+      'l->ml': () => [val * 1000, 'ml'],
+      'ml->l': () => [val / 1000, 'L'],
+    };
+    if (table[key]) {
+      const [out, unit] = table[key]();
+      return {
+        expr: `${val} ${from} → ${to}`,
+        reply: `**${fmtNum(val)} ${from}** equivale a **${fmtNum(Number(out.toFixed(4)))} ${unit}**!`,
+      };
+    }
+  }
+
+  return null;
+}
+
 function isCodeGenerationRequest(norm) {
   return /\b(faz|cria|gera|escreve|monta|programa|codifica|manda)\s+(?:um\s+|uma\s+|o\s+|a\s+)?(?:site|pagina\s+html|app|aplicativo|jogo|game|codigo|script|html|css|javascript|python|sql|botao\s+html|bookmarklet|tabela\s+html|player\s+mp4)\b/.test(norm)
     || /\b(em\s+html|arquivo\s+index\.html|codigo\s+(?:html|css|js|javascript|python))\b/.test(norm);
@@ -316,7 +459,7 @@ export function processKaliChatMessage({
 }) {
   const t0 = performance.now();
   const raw = String(message || '').trim();
-  const norm = normalizePtChat(raw);
+  const norm = expandPtSlangForMatch(raw);
 
   if (!raw) {
     return {
@@ -490,10 +633,66 @@ export function processKaliChatMessage({
     );
   }
 
+  // 4a. Interpretação contextual de pedidos de simplificação/resumo sobre a resposta anterior
+  const lastAssistant = [...history].reverse().find((h) => h && h.role === 'assistant' && h.text);
+  const asksSimplifyPrev =
+    /\b(nao\s+entendi|entendi\s+nada|nada\s+ver|explica\s+(?:melhor|mais\s+facil|simples|de\s+novo|direito)|fala\s+(?:mais\s+facil|simples|portugues\s+claro)|como\s+assim|mais\s+facil|traduz\s+isso|complicad[oa])\b/.test(norm);
+  const asksShortSummaryPrev =
+    /^(?:(?:resume|resuma|resumo)(?:\s+(?:isso|tudo|ai|aí|em\s+\d+\s+pontos))?|mais\s+curto|em\s+\d+\s+pontos|\d+\s+pontos|direto\s+ao\s+ponto)[?.! ]*$/.test(norm);
+
+  if (lastAssistant && (asksSimplifyPrev || asksShortSummaryPrev)) {
+    const simplified = simplifyPreviousReply(
+      lastAssistant.text,
+      asksShortSummaryPrev ? '3points' : 'simple'
+    );
+    if (simplified) {
+      return finish(
+        simplified,
+        'simplificador_pt',
+        ['Me dá um exemplo prático', 'Vamos mudar de assunto', 'Me conta uma curiosidade'],
+        {
+          title: asksShortSummaryPrev ? 'Resumo em 3 pontos' : 'Simplificação da resposta anterior',
+          detail: 'Removi termos difíceis e reescrevi em português bem direto.',
+        }
+      );
+    }
+  }
+
+  // 4a-bis. Intenções práticas rápidas do dia a dia (fome, treino, sono, dinheiro)
+  if (/\b(to|tou|estou)\s+com\s+fome\b|\bo\s+que\s+(?:comer|cozinhar|fazer\s+para\s+comer|jantar|almocar)\b/.test(norm) && !findExactArticle(raw)) {
+    return finish(
+      'Bora resolver essa fome! 🍳 Me diz o que você está afim (ou o que tem na geladeira):\n- **Rápido (5–10 min):** Tapioca/crepioca, omelete cremoso ou macarrão alho e óleo\n- **Refeição completa:** Arroz soltinho + feijão + frango grelhado ou strogonoff\n- **Doce fácil:** Brigadeiro, mousse de maracujá ou panqueca de banana\n\nQual receita você quer passo a passo?',
+      'sugestao_pratica',
+      ['Receita de omelete cremoso', 'Receita de strogonoff', 'Receita de macarrão alho e óleo', 'Receita de brigadeiro']
+    );
+  }
+
   // 4b. Capitais do Brasil e do mundo (instantâneo offline!)
   const cap = tryAnswerCapital(raw);
   if (cap) {
     return finish(cap.reply, 'geografia_rapida', ['História do Brasil', 'Fala sobre o Japão', 'Fala sobre a França']);
+  }
+
+  // 4b-bis. Consulta exata por número de artigo de lei ("artigo 171", "157", "latrocínio", "155 vs 157", "art 49 cdc"...)
+  const legalHit = lookupLegalArticle(raw);
+  if (legalHit) {
+    return finish(
+      legalHit.reply,
+      'artigo_de_lei',
+      legalHit.followUps,
+      { title: `Artigo de lei encontrado: ${legalHit.title}`, detail: 'Resposta direta offline com pena/consequência em português claro.' }
+    );
+  }
+
+  // 4c. Conversores e calculadoras práticas (IMC, água/dia, unidades, desconto, tempo de viagem)
+  const calc = solvePracticalCalculators(raw);
+  if (calc) {
+    return finish(
+      calc.reply,
+      'calculadora_pratica',
+      ['Quanta água beber para 70 kg?', 'Desconto de 20% em 150', 'Treino para iniciantes'],
+      { title: 'Cálculo prático resolvido', detail: calc.expr }
+    );
   }
 
   // 5. Matemática e cálculos (exatos!)
@@ -546,12 +745,38 @@ export function processKaliChatMessage({
     );
   }
 
-  // 9. Enciclopédia offline EXATA (ex.: "eu quero a história de albert einstein" -> Albert Einstein!)
+  // 9. Enciclopédia offline EXATA (receitas, esportes, treinos, saúde, finanças, biografias, ciência...)
   if (exactArt) {
-    // Se a Wikipédia trouxe complemento diferente/mais longo e o usuário pediu explicitamente wikipedia/aprofundar, mescla!
     let text = exactArt.summary;
+    // Se veio de seed bruto da Wikipédia (sem formatação própria), resume e simplifica para português claro!
+    const isRawWikiSeed =
+      typeof exactArt.id === 'string' &&
+      (exactArt.id.startsWith('wiki-') || exactArt.id.startsWith('enwiki-'));
+    if (isRawWikiSeed) {
+      const stripped = text
+        .replace(/^\*\*[^*]+\*\*\s*\n\n/, '')
+        .replace(/\n\n\*Fonte:[\s\S]*$/, '')
+        .trim();
+      const easy = summarizeAndSimplify({
+        title: exactArt.title,
+        rawText: stripped,
+        question: raw,
+        maxBullets: 3,
+      });
+      if (easy) {
+        text = `**${exactArt.title}**\n\n${easy}\n\n*Explicação resumida da base offline.*`;
+      }
+    }
     if (wikiResult && wikiResult.extract && /\b(wikipedia|wiki|mais\s+detalhes|aprofund|completo)\b/.test(norm)) {
-      text += `\n\n---\n**Complemento da Wikipédia (${wikiResult.title}):**\n${wikiResult.extract}`;
+      const easyExtra = summarizeAndSimplify({
+        title: wikiResult.title,
+        rawText: wikiResult.extract,
+        question: raw,
+        maxBullets: 3,
+      });
+      if (easyExtra) {
+        text += `\n\n---\n**Mais detalhes (resumo simples de ${wikiResult.title}):**\n${easyExtra}`;
+      }
     }
     return finish(
       text,
@@ -559,35 +784,51 @@ export function processKaliChatMessage({
       exactArt.followUps,
       {
         title: `Artigo exato encontrado: "${exactArt.title}"`,
-        detail: `Categoria: ${exactArt.category} — correspondência direta sem trocar de assunto.`,
+        detail: `Categoria: ${exactArt.category}${isRawWikiSeed ? ' · resumido em português simples' : ' · resposta direta da base offline'}.`,
       }
     );
   }
 
-  // 10. Resultado REAL da Wikipédia PT-BR, Wikipédia EN (traduzida!) ou Wikcionário PT-BR
+  // 10. Resultado de busca multi-fonte (SEMPRE resumido e simplificado em português claro!)
   if (wikiResult && wikiResult.extract) {
     const isEnTranslated = Boolean(wikiResult.source === 'wikipedia_en_pt' || wikiResult.translatedFromEn);
     const isWikt = Boolean(wikiResult.source === 'wikcionario_pt' || /\(Wikcionário\)/i.test(wikiResult.title || ''));
-    const srcTag = isEnTranslated ? 'wikipedia_en_pt' : isWikt ? 'wikcionario_pt' : 'wikipedia_pt';
-    const srcLabel = isEnTranslated
-      ? `Wikipédia em inglês traduzida automaticamente para português (${wikiResult.title})`
-      : isWikt
-        ? `Wikcionário em português (${wikiResult.title})`
-        : `Wikipédia em português (${wikiResult.title})`;
-    const linkNote = wikiResult.url ? `\n\n*Fonte: ${srcLabel}.*` : `\n\n*Fonte: ${srcLabel}.*`;
+    const isDdg = Boolean(wikiResult.source === 'duckduckgo');
+    const srcTag = isDdg
+      ? 'duckduckgo'
+      : isEnTranslated
+        ? 'wikipedia_en_pt'
+        : isWikt
+          ? 'wikcionario_pt'
+          : 'wikipedia_pt';
+    const srcLabel = isDdg
+      ? `Resumo automático de fonte web (DuckDuckGo: ${wikiResult.title})`
+      : isEnTranslated
+        ? `Resumo em português claro (traduzido de fonte em inglês: ${wikiResult.title})`
+        : isWikt
+          ? `Definição simplificada (Wikcionário: ${wikiResult.title})`
+          : `Resumo em português simples (baseado em ${wikiResult.title})`;
+
+    const easySummary = summarizeAndSimplify({
+      title: wikiResult.title,
+      rawText: wikiResult.extract,
+      question: raw,
+      maxBullets: 3,
+    });
+    const bodyText = easySummary || wikiResult.extract;
     return finish(
-      `**${wikiResult.title}**\n\n${wikiResult.extract}${linkNote}`,
+      `**${wikiResult.title}**\n\n${bodyText}\n\n*${srcLabel}. Não entendeu alguma parte? Diga "não entendi" ou "resume em 3 pontos"!*`,
       srcTag,
-      [`Me conta mais curiosidades`, `Resume isso em 3 pontos`, 'Vamos estudar outro tema'],
+      ['Não entendi, explica mais fácil', 'Resume isso em 3 pontos', 'Me conta mais curiosidades'],
       {
-        title: isEnTranslated
-          ? `Wikipédia EN traduzida p/ PT-BR: "${wikiResult.title}"`
-          : isWikt
-            ? `Consulta no Wikcionário PT-BR: "${wikiResult.title}"`
-            : `Consulta na Wikipédia PT-BR: "${wikiResult.title}"`,
-        detail: isEnTranslated
-          ? 'Tema não encontrado em português — traduzido automaticamente do inglês e salvo para consultas futuras.'
-          : 'Resumo factual em português recuperado com sucesso e pronto para estudo.',
+        title: isDdg
+          ? `Resumo multi-fonte (DuckDuckGo): "${wikiResult.title}"`
+          : isEnTranslated
+            ? `Traduzido e simplificado p/ PT-BR: "${wikiResult.title}"`
+            : isWikt
+              ? `Definição simplificada (Wikcionário): "${wikiResult.title}"`
+              : `Resumo simplificado da Wikipédia PT-BR: "${wikiResult.title}"`,
+        detail: 'Limpei termos difíceis, referências e textos longos para entregar uma explicação clara em português do dia a dia.',
       }
     );
   }

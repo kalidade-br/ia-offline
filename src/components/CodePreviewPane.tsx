@@ -1,16 +1,20 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
+  CheckCircle2,
   Code2,
   Copy,
   Download,
   Eye,
   FileCode2,
   FileText,
+  GitCompare,
   Image as ImageIcon,
   Maximize2,
   Minimize2,
   RotateCw,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import type {
@@ -20,12 +24,15 @@ import type {
   OutputMode,
   SvgAssetRecord,
 } from '../types';
+import { inspectCode } from '../../api/_devIaCore.js';
 
 interface CodePreviewPaneProps {
   files: GeneratedFiles | null;
   plan: GenerationPlan | null;
   mode: OutputMode;
   assets: SvgAssetRecord[];
+  preferredTab?: CodeTab | null;
+  onQuickPrompt?: (prompt: string) => void;
   onChangeFile: (tab: 'index.html' | 'style.css' | 'script.js', value: string) => void;
   onDownloadProject: () => void;
   onClose?: () => void;
@@ -36,6 +43,8 @@ export function CodePreviewPane({
   plan,
   mode,
   assets,
+  preferredTab,
+  onQuickPrompt,
   onChangeFile,
   onDownloadProject,
   onClose,
@@ -45,10 +54,25 @@ export function CodePreviewPane({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
 
+  useEffect(() => {
+    if (preferredTab) setActiveTab(preferredTab);
+  }, [preferredTab, plan?.elapsedMs, plan?.customTitle]);
+
   const effectiveTab: CodeTab =
     mode === 'single' && (activeTab === 'style.css' || activeTab === 'script.js')
       ? 'index.html'
       : activeTab;
+
+  const liveReview = useMemo(() => {
+    if (!files || !plan) return null;
+    if (plan.review) return plan.review;
+    const src = plan.isScriptArtifact
+      ? files.scriptJs
+      : plan.language === 'css'
+        ? files.styleCss
+        : files.singleHtml;
+    return inspectCode(src, plan.filename || (plan.isScriptArtifact ? 'script.js' : 'index.html'));
+  }, [files, plan]);
 
   // Monta sempre o HTML final para prévia em tempo real (mesmo no modo separado)
   const livePreviewSrc = useMemo(() => {
@@ -105,11 +129,18 @@ export function CodePreviewPane({
     );
   }
 
+  const diffBadge = plan.diff?.changed ? ` (+${plan.diff.added}/-${plan.diff.removed})` : '';
+  const reviewBadge = liveReview ? ` (${liveReview.score})` : '';
+
   const tabs: { id: CodeTab; label: string; icon: React.ReactNode }[] =
     mode === 'single'
       ? [
           { id: 'preview', label: 'Prévia', icon: <Eye className="h-3.5 w-3.5" /> },
-          { id: 'index.html', label: 'index.html', icon: <Code2 className="h-3.5 w-3.5" /> },
+          { id: 'index.html', label: plan.filename || 'index.html', icon: <Code2 className="h-3.5 w-3.5" /> },
+          ...(plan.diff?.changed
+            ? [{ id: 'diff' as CodeTab, label: `Diff${diffBadge}`, icon: <GitCompare className="h-3.5 w-3.5" /> }]
+            : []),
+          { id: 'review', label: `Revisão${reviewBadge}`, icon: <ShieldCheck className="h-3.5 w-3.5" /> },
           {
             id: 'assets',
             label: `Sprites (${embeddedAssets.length})`,
@@ -120,7 +151,11 @@ export function CodePreviewPane({
           { id: 'preview', label: 'Prévia', icon: <Eye className="h-3.5 w-3.5" /> },
           { id: 'index.html', label: 'index.html', icon: <FileText className="h-3.5 w-3.5" /> },
           { id: 'style.css', label: 'style.css', icon: <FileCode2 className="h-3.5 w-3.5" /> },
-          { id: 'script.js', label: 'script.js', icon: <Code2 className="h-3.5 w-3.5" /> },
+          { id: 'script.js', label: plan.isScriptArtifact && plan.filename ? plan.filename : 'script.js', icon: <Code2 className="h-3.5 w-3.5" /> },
+          ...(plan.diff?.changed
+            ? [{ id: 'diff' as CodeTab, label: `Diff${diffBadge}`, icon: <GitCompare className="h-3.5 w-3.5" /> }]
+            : []),
+          { id: 'review', label: `Revisão${reviewBadge}`, icon: <ShieldCheck className="h-3.5 w-3.5" /> },
           {
             id: 'assets',
             label: `Sprites (${embeddedAssets.length})`,
@@ -193,7 +228,15 @@ export function CodePreviewPane({
             className="flex items-center gap-1.5 rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-700 dark:bg-slate-100 dark:text-slate-900 dark:hover:bg-white whitespace-nowrap shrink-0"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>{mode === 'single' ? 'Baixar HTML' : 'Baixar ZIP'}</span>
+            <span>
+              {plan.isScriptArtifact
+                ? 'Baixar .js'
+                : plan.filename && mode === 'single'
+                  ? `Baixar`
+                  : mode === 'single'
+                    ? 'Baixar HTML'
+                    : 'Baixar ZIP'}
+            </span>
           </button>
           <button
             onClick={() => setExpanded((e) => !e)}
@@ -236,6 +279,145 @@ export function CodePreviewPane({
             spellCheck={false}
             className="h-full w-full resize-none bg-slate-950 p-4 font-mono text-[13px] leading-relaxed text-slate-100 outline-none"
           />
+        )}
+
+        {effectiveTab === 'diff' && (
+          <div className="h-full overflow-auto bg-slate-950 font-mono text-[12px] leading-6 text-slate-200">
+            {!plan.diff?.changed ? (
+              <div className="flex h-full items-center justify-center p-6 text-sm text-slate-400">
+                Nenhuma modificação recente para comparar nesta versão.
+              </div>
+            ) : (
+              <div>
+                <div className="sticky top-0 flex items-center justify-between border-b border-slate-800 bg-slate-900 px-4 py-2 text-xs">
+                  <span className="font-semibold text-slate-200">
+                    Comparação antes × depois
+                  </span>
+                  <span className="tabular-nums">
+                    <span className="text-emerald-400">+{plan.diff.added} adicionada(s)</span>
+                    {' · '}
+                    <span className="text-rose-400">-{plan.diff.removed} removida(s)</span>
+                  </span>
+                </div>
+                {plan.diff.rows.map((row, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex px-3 ${
+                      row.kind === 'add'
+                        ? 'bg-emerald-950/60 text-emerald-200'
+                        : row.kind === 'remove'
+                          ? 'bg-rose-950/60 text-rose-200'
+                          : 'text-slate-400'
+                    }`}
+                  >
+                    <span className="w-10 shrink-0 select-none pr-2 text-right opacity-50 tabular-nums">
+                      {row.oldLine ?? ''}
+                    </span>
+                    <span className="w-10 shrink-0 select-none pr-2 text-right opacity-50 tabular-nums">
+                      {row.newLine ?? ''}
+                    </span>
+                    <span className="w-4 shrink-0 select-none font-bold">
+                      {row.kind === 'add' ? '+' : row.kind === 'remove' ? '-' : ' '}
+                    </span>
+                    <span className="whitespace-pre-wrap break-all">{row.text || ' '}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {effectiveTab === 'review' && liveReview && (
+          <div className="h-full space-y-4 overflow-y-auto p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+              <div>
+                <p className="text-xs font-medium uppercase tracking-wide text-slate-500 dark:text-neutral-400">
+                  Revisão do código · {liveReview.language.toUpperCase()}
+                </p>
+                <p className="mt-1 text-lg font-bold text-slate-900 dark:text-neutral-100 tabular-nums">
+                  Nota {liveReview.score}/100
+                </p>
+                <p className="text-xs text-slate-500 dark:text-neutral-400">
+                  {liveReview.lines} linhas · {(liveReview.bytes / 1024).toFixed(1)} KB · {liveReview.functions.length} função(ões)
+                </p>
+              </div>
+              {liveReview.issues.length > 0 && onQuickPrompt && (
+                <button
+                  type="button"
+                  onClick={() => onQuickPrompt('corrige todos os avisos e melhora o código')}
+                  className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
+                >
+                  Corrigir avisos automaticamente
+                </button>
+              )}
+            </div>
+
+            {liveReview.variables.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+                <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-neutral-400">
+                  Variáveis detectadas ({liveReview.variables.length})
+                </h3>
+                <div className="space-y-1.5">
+                  {liveReview.variables.slice(0, 12).map((v, i) => (
+                    <div
+                      key={`${v.name}-${v.line}-${i}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 font-mono text-xs dark:bg-neutral-800/70"
+                    >
+                      <span className="truncate text-slate-800 dark:text-neutral-200">
+                        <span className="text-slate-400">L{v.line}</span> {v.name} = <strong>{v.value}</strong>
+                      </span>
+                      {onQuickPrompt && /live|vida|hp|health|heart/i.test(v.name) && (
+                        <button
+                          type="button"
+                          onClick={() => onQuickPrompt('coloque vida ilimitada')}
+                          className="shrink-0 rounded bg-emerald-600 px-2 py-0.5 font-sans text-[11px] font-semibold text-white hover:bg-emerald-500"
+                        >
+                          ∞ Ilimitada
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+              <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-neutral-400">
+                Diagnóstico ({liveReview.issues.length})
+              </h3>
+              {liveReview.issues.length === 0 ? (
+                <div className="flex items-center gap-2 text-xs text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-4 w-4" />
+                  <span>Nenhum erro ou aviso estrutural encontrado!</span>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {liveReview.issues.map((iss, idx) => (
+                    <div
+                      key={idx}
+                      className="flex items-start gap-2 rounded-lg bg-slate-50 px-3 py-2 text-xs dark:bg-neutral-800/70"
+                    >
+                      <AlertTriangle
+                        className={`mt-0.5 h-3.5 w-3.5 shrink-0 ${
+                          iss.severity === 'error'
+                            ? 'text-red-500'
+                            : iss.severity === 'warn'
+                              ? 'text-amber-500'
+                              : 'text-sky-500'
+                        }`}
+                      />
+                      <div>
+                        <span className="font-mono font-semibold text-slate-700 dark:text-neutral-200">
+                          L{iss.line}
+                        </span>{' '}
+                        <span className="text-slate-600 dark:text-neutral-300">{iss.message}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         )}
 
         {effectiveTab === 'assets' && (

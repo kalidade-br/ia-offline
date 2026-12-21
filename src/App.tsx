@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import JSZip from 'jszip';
-import { Brain, PanelLeftOpen, PanelRightClose, PanelRightOpen, Trash2, X } from 'lucide-react';
+import { Brain, PanelLeftOpen, PanelRightClose, PanelRightOpen, Terminal, Trash2, X } from 'lucide-react';
 import { ChatSidebar } from './components/ChatSidebar';
 import { ChatPanel } from './components/ChatPanel';
 import { CodePreviewPane } from './components/CodePreviewPane';
 import { AssetStudioView } from './components/AssetStudioView';
 import { DatabaseView } from './components/DatabaseView';
+import { ApiTesterModal } from './components/ApiTesterModal';
+import { processDevIaRequest, inspectCode } from '../api/_devIaCore.js';
+import { wrapUploadedFileAsArtifact } from './engine/scriptArtifactHelper';
 import { forjaDb } from './engine/sqliteStore';
 import { synthesizeApplication } from './engine/synthesizer';
 import { routeUserMessage } from './engine/assistantBrain';
@@ -17,6 +20,7 @@ import {
 import type {
   BlueprintSummary,
   ChatMessage,
+  CodeTab,
   ConversationMemory,
   ConversationThread,
   DatabaseStats,
@@ -26,6 +30,7 @@ import type {
   OutputMode,
   PendingBrief,
   SvgAssetRecord,
+  UploadedFilePayload,
   WorkspaceView,
 } from './types';
 
@@ -73,6 +78,9 @@ export default function App() {
   const [activeFiles, setActiveFiles] = useState<GeneratedFiles | null>(null);
   const [isThinking, setIsThinking] = useState(false);
   const [thinkingStage, setThinkingStage] = useState('Pensando na resposta…');
+  const [liveSteps, setLiveSteps] = useState<{ title: string; status: 'done' | 'running' | 'pending' }[]>([]);
+  const [preferredTab, setPreferredTab] = useState<CodeTab | null>(null);
+  const [apiModalOpen, setApiModalOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
@@ -345,28 +353,139 @@ export default function App() {
     }
   };
 
-  const handleSubmitPrompt = async (prompt: string) => {
+  const handleSubmitPrompt = async (prompt: string, attachment?: UploadedFilePayload | null) => {
     if (!ready || isThinking) return;
     const uid = `u-${Date.now()}`;
     const bid = `b-${Date.now() + 1}`;
     setIsThinking(true);
+    const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
-      // Estágios reais e visíveis enquanto a IA lê memória, banco, grafo de palavras e rede neural (3,22M)
-      setThinkingStage('Pensando na resposta · Lembrando da conversa e do projeto…');
-      await new Promise((r) => setTimeout(r, 260));
-      setThinkingStage('Pensando na resposta · Lendo o banco de dados (.db)…');
-      await new Promise((r) => setTimeout(r, 280));
-      setThinkingStage('Pensando na resposta · Conectando palavras e sinônimos no grafo…');
-      await new Promise((r) => setTimeout(r, 280));
+      // Fluxo especial: ARQUIVO ESTÁTICO ENVIADO (.html, .css, .js, .json, .svg)
+      if (attachment) {
+        const stepsList = [
+          `Lendo arquivo ${attachment.name} (${(attachment.size / 1024).toFixed(1)} KB)`,
+          'Mapeando funções, variáveis, cores e estrutura',
+          'Executando revisão e modificações passo a passo',
+          'Gerando comparação Diff e prévia ao vivo',
+        ];
+        setLiveSteps(stepsList.map((title, idx) => ({ title, status: idx === 0 ? 'running' : 'pending' })));
+        setThinkingStage(`Revisando ${attachment.name}…`);
+        await delay(260);
+        setLiveSteps(stepsList.map((title, idx) => ({ title, status: idx < 1 ? 'done' : idx === 1 ? 'running' : 'pending' })));
+        setThinkingStage('Analisando código linha por linha…');
+        await delay(300);
+        setLiveSteps(stepsList.map((title, idx) => ({ title, status: idx < 2 ? 'done' : idx === 2 ? 'running' : 'pending' })));
+        setThinkingStage('Aplicando modificações solicitadas…');
+        await delay(320);
+
+        const apiRes = processDevIaRequest({
+          prompt,
+          code: attachment.content,
+          filename: attachment.name,
+          action: 'auto',
+        });
+
+        setLiveSteps(stepsList.map((title, idx) => ({ title, status: idx < 3 ? 'done' : 'running' })));
+        setThinkingStage('Validando resultado e montando Diff…');
+        await delay(220);
+        setLiveSteps(stepsList.map((title) => ({ title, status: 'done' })));
+
+        const finalCode = apiRes.code ?? attachment.content;
+        const review = apiRes.analysis ?? inspectCode(finalCode, attachment.name);
+        const wrapped = wrapUploadedFileAsArtifact({
+          filename: attachment.name,
+          content: finalCode,
+          language: review.language,
+          review,
+          mode: review.language === 'html' ? 'single' : 'separated',
+          steps: apiRes.steps || [],
+          elapsedMs: apiRes.elapsedMs || 1,
+          prompt,
+          diff: apiRes.diff,
+        });
+
+        const baseMem = activeMemory ?? createEmptyMemory();
+        const nextMem = recordActionInMemory(
+          baseMem,
+          {
+            kind: 'edit',
+            summary: apiRes.diff?.changed
+              ? `Editou arquivo ${attachment.name} (+${apiRes.diff.added}/-${apiRes.diff.removed})`
+              : `Revisou arquivo ${attachment.name} (nota ${review.score}/100)`,
+          },
+          `Trabalhando em "${attachment.name}"`
+        );
+
+        appendMessages(
+          attachment.name,
+          wrapped.plan.mode,
+          [
+            {
+              id: uid,
+              role: 'user',
+              text: prompt,
+              timestamp: Date.now(),
+              attachment: { name: attachment.name, size: attachment.size, language: attachment.language },
+            },
+            {
+              id: bid,
+              role: 'assistant',
+              kind: 'edit',
+              text: apiRes.reply || `Revisei ${attachment.name}!`,
+              timestamp: Date.now(),
+              thinkingSteps: apiRes.steps,
+              quickReplies: apiRes.suggestions,
+              plan: wrapped.plan,
+              files: wrapped.files,
+              diff: apiRes.diff,
+            },
+          ],
+          null,
+          nextMem
+        );
+        setActiveMessageId(bid);
+        setActivePlan(wrapped.plan);
+        setActiveFiles(wrapped.files);
+        setMode(wrapped.plan.mode);
+        setPreferredTab(apiRes.diff?.changed ? 'diff' : 'review');
+        setArtifactOpen(true);
+        return;
+      }
+
+      // Estágios reais e visíveis passo a passo enquanto a IA lê memória, código, banco, grafo e rede neural
+      const plannedStages = [
+        'Lembrando da conversa e do código aberto',
+        'Lendo o banco de dados local (.db) e scripts',
+        'Conectando palavras e sinônimos no grafo',
+        'Avaliando rede neural local',
+        'Revisando alterações e montando resposta',
+      ];
+      const setStageAt = (idx: number, label: string) => {
+        setThinkingStage(label);
+        setLiveSteps(
+          plannedStages.map((title, i) => ({
+            title,
+            status: i < idx ? 'done' : i === idx ? 'running' : 'pending',
+          }))
+        );
+      };
+
+      setStageAt(0, 'Passo 1/5 · Lembrando da conversa e do projeto…');
+      await delay(220);
+      setStageAt(1, 'Passo 2/5 · Lendo o banco de dados (.db) e biblioteca de scripts…');
+      await delay(240);
+      setStageAt(2, 'Passo 3/5 · Conectando palavras e sinônimos no grafo…');
+      await delay(240);
       const dbSt = forjaDb.getStats();
       const paramLabel =
         dbSt.nnTotalParams >= 1_000_000
           ? `${(dbSt.nnTotalParams / 1_000_000).toFixed(1).replace('.', ',')}M`
           : dbSt.nnTotalParams.toLocaleString('pt-BR');
-      setThinkingStage(`Pensando na resposta · Avaliando ${paramLabel} de parâmetros…`);
-      await new Promise((r) => setTimeout(r, 240));
-      setThinkingStage('Pensando na resposta · Revisando contexto e montando resposta…');
-      await new Promise((r) => setTimeout(r, 160));
+      setStageAt(3, `Passo 4/5 · Avaliando ${paramLabel} de parâmetros…`);
+      await delay(210);
+      setStageAt(4, 'Passo 5/5 · Revisando contexto e montando resposta…');
+      await delay(140);
+      setLiveSteps(plannedStages.map((title) => ({ title, status: 'done' })));
 
       // Histórico de snapshots da conversa atual para suportar "desfaz / volta como estava"
       const artifactHistory = messages.filter((m) => m.role === 'assistant' && m.files && m.plan);
@@ -489,12 +608,15 @@ export default function App() {
             quickReplies: outcome.quickReplies,
             plan: outcome.plan,
             files: outcome.files,
+            bookmarklet: outcome.bookmarklet ?? outcome.plan.bookmarklet,
+            diff: outcome.plan.diff,
           },
         ],
         outcome.pendingBrief,
         outcome.memory
       );
       setActiveMessageId(bid);
+      setPreferredTab(outcome.plan.isScriptArtifact ? 'preview' : null);
       setActivePlan(outcome.plan);
       setActiveFiles(outcome.files);
       setArtifactOpen(true);
@@ -554,6 +676,7 @@ export default function App() {
     setStats(forjaDb.getStats());
     } finally {
       setIsThinking(false);
+      setLiveSteps([]);
     }
   };
 
@@ -569,12 +692,13 @@ export default function App() {
     }
   };
 
-  const handleSelectMessage = (msg: ChatMessage) => {
+  const handleSelectMessage = (msg: ChatMessage, tab?: CodeTab) => {
     if (!msg.plan || !msg.files) return;
     setActiveMessageId(msg.id);
     setActivePlan(msg.plan);
     setActiveFiles(msg.files);
     setMode(msg.plan.mode);
+    setPreferredTab(tab ?? 'preview');
     setArtifactOpen(true);
   };
 
@@ -610,11 +734,26 @@ export default function App() {
 
   const handleDownloadProject = async () => {
     if (!activeFiles || !activePlan) return;
+    if (activePlan.isScriptArtifact && activePlan.filename) {
+      triggerDownload(
+        new Blob([activeFiles.scriptJs], { type: 'application/javascript;charset=utf-8' }),
+        activePlan.filename
+      );
+      return;
+    }
     const slug = activePlan.blueprintId || 'projeto';
     if (mode === 'single') {
+      const outName = activePlan.filename || `${slug}.html`;
       triggerDownload(
         new Blob([activeFiles.singleHtml], { type: 'text/html;charset=utf-8' }),
-        `${slug}.html`
+        outName
+      );
+      return;
+    }
+    if (activePlan.language === 'css' && activePlan.filename) {
+      triggerDownload(
+        new Blob([activeFiles.styleCss], { type: 'text/css;charset=utf-8' }),
+        activePlan.filename
       );
       return;
     }
@@ -699,6 +838,14 @@ export default function App() {
           </div>
 
           <div className="relative flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setApiModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
+              title="Testar e copiar API Vercel /api/dev-ia.js"
+            >
+              <Terminal className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+              <span>API</span>
+            </button>
             {view === 'studio' && activeThread && memoryCount > 0 && (
               <button
                 onClick={() => setMemoryOpen((v) => !v)}
@@ -841,6 +988,7 @@ export default function App() {
                 mode={mode}
                 isThinking={isThinking}
                 thinkingStage={thinkingStage}
+                liveSteps={liveSteps}
                 onModeChange={handleModeChange}
                 onSubmitPrompt={handleSubmitPrompt}
                 onSelectMessage={handleSelectMessage}
@@ -855,6 +1003,8 @@ export default function App() {
                   plan={activePlan}
                   mode={mode}
                   assets={assets}
+                  preferredTab={preferredTab}
+                  onQuickPrompt={(q) => void handleSubmitPrompt(q)}
                   onChangeFile={handleChangeFile}
                   onDownloadProject={handleDownloadProject}
                   onClose={() => setArtifactOpen(false)}
@@ -896,6 +1046,7 @@ export default function App() {
           </main>
         )}
       </div>
+      <ApiTesterModal open={apiModalOpen} onClose={() => setApiModalOpen(false)} />
     </div>
   );
 }

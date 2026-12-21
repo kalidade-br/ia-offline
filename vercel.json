@@ -69,7 +69,11 @@
   ],
   "rewrites": [
     {
-      "source": "/((?!assets/|forjadb_pt\\.db\\.gz|sql-wasm-browser\\.wasm|favicon\\.svg|robots\\.txt).*)",
+      "source": "/api/dev-ia.js",
+      "destination": "/api/dev-ia"
+    },
+    {
+      "source": "/((?!api/|assets/|forjadb_pt\\.db\\.gz|sql-wasm-browser\\.wasm|favicon\\.svg|robots\\.txt).*)",
       "destination": "/index.html"
     }
   ]

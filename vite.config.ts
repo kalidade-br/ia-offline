@@ -13,6 +13,31 @@ export default defineConfig(() => {
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
       {
+        name: 'forja-dev-ia-api-middleware',
+        configureServer(server) {
+          server.middlewares.use(async (req, res, next) => {
+            const urlPath = (req.url || '').split('?')[0];
+            if (urlPath !== '/api/dev-ia' && urlPath !== '/api/dev-ia.js') {
+              next();
+              return;
+            }
+            try {
+              const mod = await import('./api/dev-ia.js');
+              await mod.default(req, res);
+            } catch (err) {
+              res.statusCode = 500;
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+              res.end(
+                JSON.stringify({
+                  ok: false,
+                  error: err instanceof Error ? err.message : 'Erro interno na API local.',
+                })
+              );
+            }
+          });
+        },
+      },
+      {
         name: 'copy-unbundled-src-assets',
         apply: 'build',
         closeBundle(error?: Error): void {

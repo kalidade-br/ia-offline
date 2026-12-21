@@ -1,14 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUp,
+  Bookmark,
   Brain,
+  Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   CornerDownLeft,
   FileCode2,
   FolderCode,
+  GitCompare,
+  Loader2,
+  Paperclip,
+  X,
 } from 'lucide-react';
-import type { AutocompleteSuggestion, ChatMessage, OutputMode } from '../types';
+import type {
+  AutocompleteSuggestion,
+  ChatMessage,
+  CodeTab,
+  OutputMode,
+  UploadedFilePayload,
+} from '../types';
 import { ForjaDatabase } from '../engine/sqliteStore';
 import { getAutocompleteSuggestions } from '../engine/synthesizer';
 
@@ -33,33 +47,47 @@ interface ChatPanelProps {
   mode: OutputMode;
   isThinking?: boolean;
   thinkingStage?: string;
+  liveSteps?: { title: string; status: 'done' | 'running' | 'pending' }[];
   onModeChange: (mode: OutputMode) => void;
-  onSubmitPrompt: (prompt: string) => void;
-  onSelectMessage: (msg: ChatMessage) => void;
+  onSubmitPrompt: (prompt: string, attachment?: UploadedFilePayload | null) => void;
+  onSelectMessage: (msg: ChatMessage, preferredTab?: CodeTab) => void;
 }
 
 const STARTER_PROMPTS = [
   {
-    title: 'Hello World em HTML',
-    prompt: 'hello world em html simples',
-    detail: 'Peça depois: "somente texto", "sem fonte" ou "sem css"',
+    title: 'Script para baixar MP4 da página',
+    prompt: 'cria um javascript que ao executar na página ele baixa um mp4 da página',
+    detail: 'Gera arquivo .js e Bookmarklet pronto para copiar',
+  },
+  {
+    title: 'Script para baixar HTML da página',
+    prompt: 'cria um javascript que baixa o html da página',
+    detail: 'Salva o DOM completo atual em .html',
   },
   {
     title: 'Jogo do Dino Chrome',
     prompt: 'faz jogo do dino chrome com som e recorde',
-    detail: 'Peça depois: "coloque um final de chegada" ou "3 vidas"',
+    detail: 'Peça depois: "coloque vida ilimitada" ou "muda o fundo para preto"',
   },
   {
     title: 'Quero um site',
     prompt: 'quero um site',
     detail: 'Pergunta antes sem adivinhar e monta sob medida',
   },
-  {
-    title: 'Site para Gamer',
-    prompt: 'faz um site para gamer',
-    detail: 'Tema escuro, catálogo de jogos/setup e clã',
-  },
 ];
+
+const ACCEPTED_EXT = /\.(html?|css|js|mjs|cjs|ts|tsx|jsx|json|svg|txt)$/i;
+
+function detectFileLang(name: string): string {
+  const ext = (name.split('.').pop() || '').toLowerCase();
+  if (ext === 'html' || ext === 'htm') return 'html';
+  if (ext === 'css') return 'css';
+  if (ext === 'js' || ext === 'mjs' || ext === 'cjs' || ext === 'jsx') return 'javascript';
+  if (ext === 'ts' || ext === 'tsx') return 'typescript';
+  if (ext === 'json') return 'json';
+  if (ext === 'svg') return 'svg';
+  return 'text';
+}
 
 export function ChatPanel({
   db,
@@ -69,6 +97,7 @@ export function ChatPanel({
   mode,
   isThinking = false,
   thinkingStage = 'Pensando na resposta…',
+  liveSteps = [],
   onModeChange,
   onSubmitPrompt,
   onSelectMessage,
@@ -77,11 +106,38 @@ export function ChatPanel({
   const [focused, setFocused] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
+  const [attachment, setAttachment] = useState<UploadedFilePayload | null>(null);
+  const [dragActive, setDragActive] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   const toggleThinking = (id: string) => {
     setExpandedThinking((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleCopyText = async (txt: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(txt);
+      setCopiedId(key);
+      setTimeout(() => setCopiedId(null), 1600);
+    } catch {
+      // noop
+    }
+  };
+
+  const readFileAttachment = async (file: File) => {
+    if (!ACCEPTED_EXT.test(file.name) && file.size > 1_500_000) return;
+    if (file.size > 2_000_000) return;
+    const content = await file.text();
+    setAttachment({
+      name: file.name,
+      content,
+      size: file.size,
+      language: detectFileLang(file.name),
+    });
+    inputRef.current?.focus();
   };
 
   const isEmpty = messages.length === 0;
@@ -93,13 +149,14 @@ export function ChatPanel({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length]);
+  }, [messages.length, isThinking, liveSteps.length]);
 
   const handleSend = (raw?: string) => {
     const text = (raw ?? input).trim();
-    if (!text) return;
-    onSubmitPrompt(text);
+    if (!text && !attachment) return;
+    onSubmitPrompt(text || 'revisa esse código e me mostra o que posso melhorar', attachment);
     setInput('');
+    setAttachment(null);
     setSelectedIdx(0);
     inputRef.current?.focus();
   };
@@ -173,6 +230,25 @@ export function ChatPanel({
       )}
 
       <div className="rounded-3xl border border-slate-200/90 bg-white px-4 pt-3 pb-2.5 shadow-sm transition-shadow focus-within:border-slate-300 focus-within:shadow-md dark:border-neutral-700 dark:bg-[#2f2f2f] dark:focus-within:border-neutral-600">
+        {attachment && (
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+            <div className="flex min-w-0 items-center gap-2">
+              <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate font-semibold">{attachment.name}</span>
+              <span className="shrink-0 opacity-70 tabular-nums">
+                {attachment.language.toUpperCase()} · {(attachment.size / 1024).toFixed(1)} KB
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAttachment(null)}
+              className="rounded p-0.5 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/60"
+              aria-label="Remover arquivo anexado"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         <textarea
           ref={inputRef}
           rows={isEmpty ? 2 : 1}
@@ -184,43 +260,69 @@ export function ChatPanel({
           onFocus={() => setFocused(true)}
           onBlur={() => setTimeout(() => setFocused(false), 120)}
           onKeyDown={handleKeyDown}
-          placeholder='Converse, peça um site/app ou edite o aberto (ex.: "troca o tema para escuro")'
+          placeholder={
+            attachment
+              ? `O que modificar em ${attachment.name}? (ex.: "vida ilimitada", "revisa esse código" ou "muda o fundo para preto")`
+              : 'Envie um arquivo, peça um script/bookmarklet ou edite o código aberto…'
+          }
           className="max-h-40 w-full resize-none bg-transparent text-[15px] leading-relaxed text-slate-900 outline-none placeholder:text-slate-400 dark:text-neutral-100 dark:placeholder:text-neutral-400"
         />
         <div className="mt-2 flex items-center justify-between gap-2">
-          <div
-            className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"
-            role="group"
-            aria-label="Formato de saída"
-          >
+          <div className="flex items-center gap-2">
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.json,.svg,.txt"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void readFileAttachment(f);
+                e.target.value = '';
+              }}
+            />
             <button
               type="button"
-              onClick={() => onModeChange('single')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                mode === 'single'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
-              }`}
+              onClick={() => fileRef.current?.click()}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
+              title="Enviar arquivo estático (.html, .css, .js, .json, .svg)"
             >
-              Arquivo único
+              <Paperclip className="h-3.5 w-3.5" />
+              <span>Enviar arquivo</span>
             </button>
-            <button
-              type="button"
-              onClick={() => onModeChange('separated')}
-              className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                mode === 'separated'
-                  ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
-                  : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
-              }`}
+            <div
+              className="hidden sm:flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"
+              role="group"
+              aria-label="Formato de saída"
             >
-              HTML + CSS + JS
-            </button>
+              <button
+                type="button"
+                onClick={() => onModeChange('single')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  mode === 'single'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                }`}
+              >
+                Arquivo único
+              </button>
+              <button
+                type="button"
+                onClick={() => onModeChange('separated')}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                  mode === 'separated'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                }`}
+              >
+                HTML + CSS + JS
+              </button>
+            </div>
           </div>
 
           <button
             type="button"
             onClick={() => handleSend()}
-            disabled={!input.trim()}
+            disabled={!input.trim() && !attachment}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-900 text-white transition-opacity hover:opacity-85 disabled:opacity-25 dark:bg-white dark:text-neutral-900"
             title="Enviar mensagem"
             aria-label="Enviar mensagem"
@@ -273,15 +375,44 @@ export function ChatPanel({
     );
   }
 
-  // Conversa ativa estilo ChatGPT / Claude com cartões Artifact embutidos
+  // Conversa ativa estilo ChatGPT / Claude com cartões Artifact embutidos + Drag & Drop
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div
+      className="relative flex h-full min-h-0 flex-col"
+      onDragOver={(e) => {
+        e.preventDefault();
+        setDragActive(true);
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget === e.target) setDragActive(false);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        setDragActive(false);
+        const f = e.dataTransfer.files?.[0];
+        if (f) void readFileAttachment(f);
+      }}
+    >
+      {dragActive && (
+        <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-emerald-500 bg-emerald-50/90 text-emerald-900 dark:bg-emerald-950/85 dark:text-emerald-100">
+          <Paperclip className="mb-2 h-8 w-8" />
+          <p className="text-sm font-semibold">Solte seu arquivo estático aqui</p>
+          <p className="text-xs opacity-75">.html, .css, .js, .ts, .json, .svg ou .txt</p>
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
         <div className="mx-auto max-w-3xl space-y-7">
           {messages.map((msg) => {
             if (msg.role === 'user') {
               return (
-                <div key={msg.id} className="flex justify-end">
+                <div key={msg.id} className="flex flex-col items-end gap-1.5">
+                  {msg.attachment && (
+                    <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 dark:border-neutral-700 dark:bg-[#262626] dark:text-neutral-300">
+                      <FileCode2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span className="font-medium">{msg.attachment.name}</span>
+                      <span className="opacity-60">({(msg.attachment.size / 1024).toFixed(1)} KB)</span>
+                    </div>
+                  )}
                   <div className="max-w-[82%] rounded-3xl bg-slate-100 px-4 py-2.5 text-[15px] leading-relaxed text-slate-900 dark:bg-[#2f2f2f] dark:text-neutral-100">
                     {msg.text}
                   </div>
@@ -382,59 +513,140 @@ export function ChatPanel({
                     </div>
                   )}
 
-                  {/* Cartão Artifact clicável estilo Claude / ChatGPT Canvas */}
-                  {plan && msg.files && (
-                    <button
-                      onClick={() => onSelectMessage(msg)}
-                      className={`flex w-full max-w-md items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
-                        isSelected
-                          ? 'border-slate-400 bg-slate-50 dark:border-neutral-500 dark:bg-[#2a2a2a]'
-                          : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 dark:border-neutral-800 dark:bg-[#262626] dark:hover:border-neutral-700 dark:hover:bg-[#2c2c2c]'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-neutral-800 dark:text-neutral-200">
-                          {plan.mode === 'single' ? (
-                            <FileCode2 className="h-4.5 w-4.5" />
+                  {/* Ações rápidas para Script / Bookmarklet */}
+                  {(msg.bookmarklet || plan?.bookmarklet) && (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(msg.bookmarklet || plan?.bookmarklet || '', `bm-${msg.id}`)
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200 dark:hover:bg-emerald-900/50"
+                      >
+                        {copiedId === `bm-${msg.id}` ? (
+                          <>
+                            <Check className="h-3.5 w-3.5" />
+                            <span>Bookmarklet copiado!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Bookmark className="h-3.5 w-3.5" />
+                            <span>Copiar Bookmarklet</span>
+                          </>
+                        )}
+                      </button>
+                      {msg.files?.scriptJs && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(msg.files?.scriptJs || '', `js-${msg.id}`)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-neutral-700 dark:bg-[#2a2a2a] dark:text-neutral-200 dark:hover:bg-[#333333]"
+                        >
+                          {copiedId === `js-${msg.id}` ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-emerald-500" />
+                              <span>JS copiado!</span>
+                            </>
                           ) : (
-                            <FolderCode className="h-4.5 w-4.5" />
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>Copiar JS</span>
+                            </>
                           )}
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* Cartão Artifact clicável + Botão de Diff quando houve alteração */}
+                  {plan && msg.files && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        onClick={() => onSelectMessage(msg)}
+                        className={`flex w-full max-w-md items-center justify-between gap-3 rounded-xl border px-4 py-3 text-left transition-colors ${
+                          isSelected
+                            ? 'border-slate-400 bg-slate-50 dark:border-neutral-500 dark:bg-[#2a2a2a]'
+                            : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50 dark:border-neutral-800 dark:bg-[#262626] dark:hover:border-neutral-700 dark:hover:bg-[#2c2c2c]'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 dark:bg-neutral-800 dark:text-neutral-200">
+                            {plan.mode === 'single' ? (
+                              <FileCode2 className="h-4.5 w-4.5" />
+                            ) : (
+                              <FolderCode className="h-4.5 w-4.5" />
+                            )}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-100">
+                              {plan.customTitle}
+                            </p>
+                            <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400 tabular-nums">
+                              {plan.filename
+                                ? plan.filename
+                                : plan.mode === 'single'
+                                  ? 'index.html'
+                                  : 'index.html · style.css · script.js'}
+                              {plan.includedAssets.length > 0
+                                ? ` · ${plan.includedAssets.length} SVG/Base64`
+                                : ''}
+                              {' · '}
+                              {plan.elapsedMs} ms
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold text-slate-900 dark:text-neutral-100">
-                            {plan.customTitle}
-                          </p>
-                          <p className="mt-0.5 text-xs text-slate-500 dark:text-neutral-400 tabular-nums">
-                            {plan.mode === 'single'
-                              ? 'index.html'
-                              : 'index.html · style.css · script.js'}
-                            {plan.includedAssets.length > 0
-                              ? ` · ${plan.includedAssets.length} SVG/Base64`
-                              : ''}
-                            {' · '}
-                            {plan.elapsedMs} ms
-                          </p>
-                        </div>
-                      </div>
-                      <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-slate-600 dark:text-neutral-300 whitespace-nowrap">
-                        <span>{isSelected ? 'Aberto' : 'Abrir'}</span>
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      </span>
-                    </button>
+                        <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-slate-600 dark:text-neutral-300 whitespace-nowrap">
+                          <span>{isSelected ? 'Aberto' : 'Abrir'}</span>
+                          <ChevronRight className="h-3.5 w-3.5" />
+                        </span>
+                      </button>
+
+                      {plan.diff?.changed && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectMessage(msg, 'diff')}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-neutral-700 dark:bg-[#262626] dark:text-neutral-200 dark:hover:bg-[#303030] tabular-nums"
+                        >
+                          <GitCompare className="h-3.5 w-3.5" />
+                          <span className="text-emerald-600 dark:text-emerald-400">+{plan.diff.added}</span>
+                          <span className="text-red-500">-{plan.diff.removed}</span>
+                          <span>Ver Diff</span>
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
             );
           })}
           {isThinking && (
-            <div className="flex items-center gap-3.5 text-sm text-slate-500 dark:text-neutral-400">
+            <div className="flex items-start gap-3.5">
               <div
-                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white dark:border-neutral-700 dark:bg-neutral-800"
+                className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white dark:border-neutral-700 dark:bg-neutral-800"
                 aria-hidden="true"
               >
-                <Brain className="h-3.5 w-3.5 animate-pulse" />
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
               </div>
-              <span>{thinkingStage}</span>
+              <div className="min-w-0 flex-1 rounded-2xl border border-slate-200/80 bg-slate-50/80 px-4 py-3 text-xs dark:border-neutral-800 dark:bg-[#262626]">
+                <p className="font-semibold text-slate-800 dark:text-neutral-100">{thinkingStage}</p>
+                {liveSteps.length > 0 && (
+                  <div className="mt-2 space-y-1.5">
+                    {liveSteps.map((st, idx) => (
+                      <div key={idx} className="flex items-center gap-2 text-slate-600 dark:text-neutral-300">
+                        {st.status === 'done' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                        ) : st.status === 'running' ? (
+                          <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-500" />
+                        ) : (
+                          <span className="h-2 w-2 shrink-0 rounded-full bg-slate-300 dark:bg-neutral-600" />
+                        )}
+                        <span className={st.status === 'pending' ? 'opacity-50' : 'font-medium'}>
+                          {st.title}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
           <div ref={endRef} />

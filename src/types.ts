@@ -2,7 +2,7 @@ export type OutputMode = 'single' | 'separated';
 
 export type WorkspaceView = 'studio' | 'assets' | 'database';
 
-export type CodeTab = 'preview' | 'index.html' | 'style.css' | 'script.js' | 'assets';
+export type CodeTab = 'preview' | 'index.html' | 'style.css' | 'script.js' | 'diff' | 'review' | 'assets';
 
 export interface GeneratedFiles {
   singleHtml: string;
@@ -25,6 +25,42 @@ export interface ThinkingStep {
   step: number;
   title: string;
   detail: string;
+  status?: 'done' | 'running' | 'pending';
+}
+
+export interface DiffRow {
+  kind: 'equal' | 'add' | 'remove';
+  oldLine: number | null;
+  newLine: number | null;
+  text: string;
+}
+
+export interface CodeDiff {
+  added: number;
+  removed: number;
+  changed: boolean;
+  rows: DiffRow[];
+}
+
+export interface UploadedFilePayload {
+  name: string;
+  content: string;
+  size: number;
+  language: string;
+}
+
+export interface CodeReviewReport {
+  filename: string;
+  language: string;
+  lines: number;
+  bytes: number;
+  score: number;
+  functions: { name: string; line: number }[];
+  variables: { name: string; value: string; line: number; snippet: string }[];
+  colors: { hex: string; count: number }[];
+  texts: { tag: string; text: string; line: number }[];
+  issues: { severity: 'error' | 'warn' | 'info'; line: number; rule: string; message: string }[];
+  summary: string;
 }
 
 export interface GenerationPlan {
@@ -53,6 +89,12 @@ export interface GenerationPlan {
   confidence: number;
   elapsedMs: number;
   thinkingSteps?: ThinkingStep[];
+  filename?: string;
+  language?: string;
+  isScriptArtifact?: boolean;
+  bookmarklet?: string;
+  diff?: CodeDiff;
+  review?: CodeReviewReport | null;
 }
 
 export type BriefKind = 'romantic' | 'birthday' | 'wedding' | 'tribute' | 'business' | 'portfolio' | 'custom_site';
@@ -85,6 +127,9 @@ export interface ChatMessage {
   quickReplies?: string[];
   plan?: GenerationPlan;
   files?: GeneratedFiles;
+  diff?: CodeDiff;
+  bookmarklet?: string;
+  attachment?: { name: string; size: number; language: string };
 }
 
 export interface MemoryFact {

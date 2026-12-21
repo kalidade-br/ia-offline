@@ -40,6 +40,13 @@ import {
   resolveInlineMemoryRefs,
   setPendingAction,
 } from './conversationMemory';
+import {
+  computeLineDiff,
+  inspectCode,
+  processDevIaRequest,
+  splitCompoundInstructions,
+} from '../../api/_devIaCore.js';
+import { wrapScriptAsArtifact } from './scriptArtifactHelper';
 
 interface DictionaryRow {
   word: string;
@@ -196,6 +203,7 @@ export type BrainOutcome =
       quickReplies?: string[];
       pendingBrief?: PendingBrief | null;
       memory: ConversationMemory;
+      bookmarklet?: string;
     }
   | {
       type: 'brief_build';
@@ -336,6 +344,22 @@ export function routeUserMessage(
   const finalizeOutcome = (out: RawBrainOutcome): BrainOutcome => {
     let mem = out.memory ?? nextMemory;
     if (out.type === 'edit' && 'plan' in out) {
+      let nextPlan = out.plan;
+      if (activeFiles && !nextPlan.diff && !nextPlan.isScriptArtifact) {
+        const beforeCode = nextPlan.isScriptArtifact
+          ? activeFiles.scriptJs
+          : activeFiles.singleHtml;
+        const afterCode = nextPlan.isScriptArtifact
+          ? out.files.scriptJs
+          : out.files.singleHtml;
+        const diff = computeLineDiff(beforeCode, afterCode);
+        const review = inspectCode(
+          afterCode,
+          nextPlan.filename || (nextPlan.isScriptArtifact ? 'script.js' : 'index.html')
+        );
+        nextPlan = { ...nextPlan, diff, review };
+      }
+      out = { ...out, plan: nextPlan };
       const editDetail = out.thinkingSteps.find(
         (s) =>
           !/^(Memória|Referências|Grafo|Rede Neural|Análise palavra|Compreensão profunda|Contexto ativo|Persistência local)/i.test(
@@ -344,8 +368,8 @@ export function routeUserMessage(
       )?.title;
       mem = recordActionInMemory(
         mem,
-        { kind: 'edit', summary: `Editou "${out.plan.customTitle}"`, detail: editDetail },
-        `Trabalhando em "${out.plan.customTitle}"`
+        { kind: 'edit', summary: `Editou "${nextPlan.customTitle}"`, detail: editDetail },
+        `Trabalhando em "${nextPlan.customTitle}"`
       );
     } else if (out.type === 'brief_build' && 'plan' in out) {
       mem = recordActionInMemory(
@@ -708,9 +732,117 @@ export function routeUserMessage(
         norm
       ));
 
-  // 3b. Se há app/jogo aberto, tenta PATCH CIRÚRGICO INTELIGENTE PRIMEIRO!
-  //     (ex.: "faz cor vermelha", "tiro duplo", "coloca chefe", "coloque um final de chegada" no dino, "coloca chuva", etc.)
+  // 3a. Scripts, Bookmarklets e Utilitários Raros ("1% do mundo") — funciona com ou sem app aberto!
+  const devScriptAttempt = processDevIaRequest({ prompt: rawTrimmed, action: 'auto' });
+  if (devScriptAttempt.ok && devScriptAttempt.action === 'script' && devScriptAttempt.code) {
+    const steps: ThinkingStep[] = withNn(
+      (devScriptAttempt.steps || []).map((s) => ({
+        step: s.step,
+        title: s.title,
+        detail: s.detail,
+        status: 'done',
+      }))
+    );
+    const wrapped = wrapScriptAsArtifact({
+      title: devScriptAttempt.filename?.replace(/\.js$/, '').replace(/-/g, ' ') || 'Script JS',
+      filename: devScriptAttempt.filename || 'script.js',
+      description: devScriptAttempt.summary || 'Script JavaScript standalone pronto para usar.',
+      code: devScriptAttempt.code,
+      bookmarklet: devScriptAttempt.bookmarklet,
+      prompt: rawTrimmed,
+      elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+      steps,
+      review: devScriptAttempt.analysis ?? null,
+    });
+    return finalizeOutcome({
+      type: 'edit',
+      reply: devScriptAttempt.reply || 'Script gerado com sucesso!',
+      files: wrapped.files,
+      plan: wrapped.plan,
+      thinkingSteps: steps,
+      quickReplies: devScriptAttempt.suggestions,
+      bookmarklet: devScriptAttempt.bookmarklet,
+    });
+  }
+
+  // 3b. Se há app/jogo aberto, trata REVISÃO explícita, comandos compostos ou PATCH CIRÚRGICO!
   if (activeFiles && activePlan) {
+    const isExplicitReviewAsk =
+      /\b(revisa|revisar|revise|analisa|analisar|audita|auditar|inspeciona|inspecionar|quais\s+erros|tem\s+bug|olha\s+o\s+codigo|olha\s+esse\s+codigo)\b/.test(
+        norm
+      ) &&
+      !/\b(corrige|corrigir|arruma|conserta|muda|troca|altera|coloca|bota|adiciona|remove|tira|ilimitad)\b/.test(
+        norm
+      );
+
+    const activeFilename =
+      activePlan.filename || (activePlan.isScriptArtifact ? 'script.js' : 'index.html');
+    const activeTargetCode = activePlan.isScriptArtifact
+      ? activeFiles.scriptJs
+      : activePlan.language === 'css'
+        ? activeFiles.styleCss
+        : activeFiles.singleHtml;
+
+    if (isExplicitReviewAsk) {
+      const reviewRes = processDevIaRequest({
+        prompt: rawTrimmed,
+        code: activeTargetCode,
+        filename: activeFilename,
+        action: 'review',
+      });
+      const enrichedSteps = withNn(reviewRes.steps || []);
+      return finalizeOutcome({
+        type: 'chat',
+        reply: reviewRes.reply || 'Revisei o código atual.',
+        thinkingSteps: enrichedSteps,
+        quickReplies: reviewRes.suggestions,
+      });
+    }
+
+    // Se o usuário mandou um comando composto (ex.: "coloca vida ilimitada, muda o fundo pra preto e troca X por Y"),
+    // prioriza o motor passo a passo para aplicar TODAS as partes de uma vez!
+    const isCompound = splitCompoundInstructions(rawTrimmed).length > 1;
+    const isDirectDevPatch =
+      isCompound ||
+      /\b(vidas?\s+(?:ilimitad|infinit)|imortal|god\s*mode|corrige\s+(?:todos|os\s+avisos|o\s+codigo|bugs?)|remove\s+a\s+linha|muda\s+a\s+variavel|^(?:css|js|javascript|html)\s*:)\b/i.test(
+        norm
+      );
+
+    if (isDirectDevPatch) {
+      const devPatch = processDevIaRequest({
+        prompt: rawTrimmed,
+        code: activeTargetCode,
+        filename: activeFilename,
+        action: 'patch',
+      });
+      if (devPatch.ok && devPatch.code && devPatch.diff?.changed) {
+        const nextFiles: GeneratedFiles = activePlan.isScriptArtifact
+          ? { ...activeFiles, scriptJs: devPatch.code }
+          : activePlan.language === 'css'
+            ? { ...activeFiles, styleCss: devPatch.code }
+            : {
+                ...activeFiles,
+                singleHtml: devPatch.code,
+                indexHtml: activePlan.mode === 'single' ? devPatch.code : activeFiles.indexHtml,
+              };
+        const enrichedSteps = withNn(devPatch.steps || []);
+        return finalizeOutcome({
+          type: 'edit',
+          reply: devPatch.reply || 'Modificações aplicadas passo a passo!',
+          files: nextFiles,
+          plan: {
+            ...activePlan,
+            thinkingSteps: enrichedSteps,
+            diff: devPatch.diff,
+            review: devPatch.analysis ?? null,
+            elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+          },
+          thinkingSteps: enrichedSteps,
+          quickReplies: devPatch.suggestions,
+        });
+      }
+    }
+
     const smartPatch = trySmartLivePatch(rawTrimmed, norm, activeFiles, activePlan, t0);
     if (smartPatch) {
       const enrichedSteps = withNn(smartPatch.thinkingSteps);
@@ -721,6 +853,40 @@ export function routeUserMessage(
         plan: { ...smartPatch.plan, thinkingSteps: enrichedSteps },
         thinkingSteps: enrichedSteps,
         quickReplies: smartPatch.quickReplies,
+      });
+    }
+
+    // Fallback cirúrgico universal (funciona inclusive em arquivos estáticos enviados!)
+    const fallbackPatch = processDevIaRequest({
+      prompt: rawTrimmed,
+      code: activeTargetCode,
+      filename: activeFilename,
+      action: 'patch',
+    });
+    if (fallbackPatch.ok && fallbackPatch.code && fallbackPatch.diff?.changed) {
+      const nextFiles: GeneratedFiles = activePlan.isScriptArtifact
+        ? { ...activeFiles, scriptJs: fallbackPatch.code }
+        : activePlan.language === 'css'
+          ? { ...activeFiles, styleCss: fallbackPatch.code }
+          : {
+              ...activeFiles,
+              singleHtml: fallbackPatch.code,
+              indexHtml: activePlan.mode === 'single' ? fallbackPatch.code : activeFiles.indexHtml,
+            };
+      const enrichedSteps = withNn(fallbackPatch.steps || []);
+      return finalizeOutcome({
+        type: 'edit',
+        reply: fallbackPatch.reply || 'Modificação aplicada!',
+        files: nextFiles,
+        plan: {
+          ...activePlan,
+          thinkingSteps: enrichedSteps,
+          diff: fallbackPatch.diff,
+          review: fallbackPatch.analysis ?? null,
+          elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+        },
+        thinkingSteps: enrichedSteps,
+        quickReplies: fallbackPatch.suggestions,
       });
     }
   }

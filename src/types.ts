@@ -183,10 +183,19 @@ export interface MemoryAction {
   timestamp: number;
 }
 
+export interface PendingActionOption {
+  label: string;
+  prompt?: string;
+  slot?: 'replace_all_text' | 'replace_title' | 'text_color' | 'bg_color' | 'build_topic' | 'footer_text' | 'banner_text';
+}
+
 export interface PendingAction {
-  kind: 'edit_prompt' | 'build_prompt';
+  kind: 'edit_prompt' | 'build_prompt' | 'await_value' | 'choice';
   prompt: string;
   summary: string;
+  slot?: 'replace_all_text' | 'replace_title' | 'text_color' | 'bg_color' | 'build_topic' | 'footer_text' | 'banner_text';
+  options?: PendingActionOption[];
+  hint?: string;
   timestamp: number;
 }
 

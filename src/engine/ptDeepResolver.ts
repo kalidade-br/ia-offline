@@ -1,4 +1,5 @@
 import { ForjaDatabase, normalizePt } from './sqliteStore';
+import { normalizeBrazilianInput, protectQuotes, restoreQuotes } from './ptSlangAndIntent';
 
 export interface WordCorrection {
   original: string;
@@ -169,12 +170,18 @@ export function deepUnderstandInput(
     };
   }
 
-  // Preserva trechos entre aspas (títulos e textos exatos que o usuário quer trocar!)
-  const hasQuoted = /["“”'][^"“”']+["“”']/.test(trimmed);
+  // Normaliza gírias, abreviações e letras repetidas preservando trechos entre aspas intactos!
+  const brNorm = normalizeBrazilianInput(trimmed);
+  const { masked: quoteSafe, quotes } = protectQuotes(brNorm.expanded);
   const { colloq, synonyms, known } = loadCaches(db);
 
-  const corrections: WordCorrection[] = [];
-  const parts = trimmed.split(/(\s+)/);
+  const corrections: WordCorrection[] = brNorm.slangReplacements.map((sr) => ({
+    original: sr.from,
+    corrected: sr.to,
+    reason: 'giria' as const,
+    confidence: 0.96,
+  }));
+  const parts = quoteSafe.split(/(\s+)/);
   const expandedParts: string[] = [];
 
   for (let i = 0; i < parts.length; i++) {
@@ -184,8 +191,8 @@ export function deepUnderstandInput(
       continue;
     }
 
-    // Não mexe em números, operadores matemáticos, URLs ou palavras entre aspas
-    if (/^[\d+\-*/%^().,=:;!?]+$/.test(tok) || hasQuoted || /^["“”']/.test(tok) || /["“”']$/.test(tok)) {
+    // Não mexe em números, operadores matemáticos, URLs ou placeholders de texto entre aspas
+    if (/^[\d+\-*/%^().,=:;!?]+$/.test(tok) || tok.includes('__FORJA_Q') || /^https?:\/\//i.test(tok)) {
       expandedParts.push(tok);
       continue;
     }
@@ -201,7 +208,6 @@ export function deepUnderstandInput(
     // 1. Mapa de gírias, abreviações e erros frequentes (tabela pt_colloquial_map)
     const colloqHit = colloq.get(norm);
     if (colloqHit && normalizePt(colloqHit) !== norm) {
-      // Mantém "não" como "não" e "para" como "para", mas não substitui se já for palavra de código/domínio exata
       corrections.push({
         original: core,
         corrected: colloqHit,
@@ -248,7 +254,7 @@ export function deepUnderstandInput(
     expandedParts.push(tok);
   }
 
-  const expandedText = expandedParts.join('').replace(/\s+/g, ' ').trim();
+  const expandedText = restoreQuotes(expandedParts.join(''), quotes).replace(/\s+/g, ' ').trim();
   const expandedNorm = normalizePt(expandedText);
 
   // 4. Detecta sinônimos de intenção (ex.: "burger" -> domain_hamburgueria, "zap" -> whatsapp)

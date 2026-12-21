@@ -1,4 +1,4 @@
-import type { ConversationMemory, GenerationPlan, ThinkingStep } from '../types';
+import type { ConversationMemory, GenerationPlan, PendingAction, ThinkingStep } from '../types';
 import { ForjaDatabase, normalizePt } from './sqliteStore';
 import type { ParsedSentence } from './ptWordParser';
 import type { DeepUnderstandingResult } from './ptDeepResolver';
@@ -41,6 +41,7 @@ export function pickFreshReply(candidates: string[], recentReplies: string[]): s
 export interface SmartReplyOutput {
   reply: string;
   quickReplies?: string[];
+  pendingAction?: PendingAction | null;
   thinkingSteps: ThinkingStep[];
 }
 
@@ -253,27 +254,53 @@ export function buildIntelligentFallback(
       };
     }
 
-    const isFrustrated = /\b(meu\s+deus|aff+|caramba|putz|burra?|nao\s+entendeu|nao\s+e\s+isso|errado|nossa|que\s+saco|pelo\s+amor)\b/.test(norm);
+    const isFrustrated = /\b(meu\s+deus|aff+|caramba|putz|burra?|nao\s+entendeu|nao\s+e\s+isso|errado|nossa|que\s+saco|pelo\s+amor|odio|raiva|porra|merda|pior|desist|nao\s+sabe\s+nada)\b/.test(norm);
     if (isFrustrated) {
       return {
-        reply: `${namePrefix}desculpa por não ter pego de primeira! Me diga de forma bem direta o texto ou estilo que você quer em **"${activePlan.customTitle}"** — por exemplo: *"deixa só escrito \"Olá!\""* ou *"cor do texto preto"* — que eu altero exatamente isso agora.`,
-        quickReplies: ['Deixa só escrito "hello world!"', 'Cor do texto preto', 'Centraliza o texto', 'Desfaz'],
+        reply: `${namePrefix}foi mal mesmo por não ter acertado antes! Me diz direto o que quer mudar em **"${activePlan.customTitle}"** (ou clica numa opção abaixo que já faço na hora):`,
+        quickReplies: ['Trocar o texto', 'Mudar a cor do texto', 'Centralizar o texto', 'Deixar somente o texto', 'Desfaz'],
+        pendingAction: {
+          kind: 'choice',
+          prompt: '',
+          summary: `O que mudar em "${activePlan.customTitle}"?`,
+          hint: 'Clique em uma opção ou responda o número (1 a 4) — ou escreva direto o que quer',
+          options: [
+            { label: 'Trocar o texto escrito', slot: 'replace_all_text' },
+            { label: 'Mudar a cor do texto', slot: 'text_color' },
+            { label: 'Centralizar o texto', prompt: 'centraliza o texto' },
+            { label: 'Deixar somente o texto', prompt: 'deixa somente o texto' },
+          ],
+          timestamp: Date.now(),
+        },
         thinkingSteps: [
-          { step: 1, title: 'Recuperação de conversa', detail: `Frustração/correção detectada; pedindo instrução objetiva sem repetir menu anterior. ${elapsed} ms.` },
+          { step: 1, title: 'Recuperação de conversa', detail: `Frustração/correção detectada; oferecendo ações diretas e clicáveis. ${elapsed} ms.` },
         ],
       };
     }
 
     const reply = pickFreshReply(
       [
-        `${namePrefix}não tive certeza de qual mudança você quer em **"${activePlan.customTitle}"**. Você quer trocar o **texto escrito**, mudar a **cor**, **centralizar** ou **adicionar um elemento**?`,
-        `${namePrefix}em **"${activePlan.customTitle}"**, pode mandar direto — por exemplo: *"deixa só escrito \"Olá!\""*, *"cor do texto azul"* ou *"fundo preto"* — que eu já aplico no código.`,
+        `${namePrefix}não tive certeza exata do que você quer mudar em **"${activePlan.customTitle}"**. Escolhe aqui (pode clicar ou responder 1, 2, 3 ou 4) — ou escreve direto o novo texto/estilo:`,
+        `${namePrefix}pra eu acertar na mosca em **"${activePlan.customTitle}"**, qual desses ajustes você quer?`,
       ],
       recentReplies
     );
     return {
       reply,
-      quickReplies: ['Deixa só escrito "hello world!"', 'Muda a cor do texto para vermelho', 'Centraliza o texto', 'Fundo preto'],
+      quickReplies: ['Trocar o texto', 'Mudar a cor do texto', 'Centralizar o texto', 'Fundo preto'],
+      pendingAction: {
+        kind: 'choice',
+        prompt: '',
+        summary: `Qual ajuste em "${activePlan.customTitle}"?`,
+        hint: 'Clique em uma opção ou responda 1, 2, 3 ou 4',
+        options: [
+          { label: 'Trocar o texto escrito', slot: 'replace_all_text' },
+          { label: 'Mudar a cor do texto', slot: 'text_color' },
+          { label: 'Centralizar o texto', prompt: 'centraliza o texto' },
+          { label: 'Deixar fundo preto', prompt: 'fundo preto' },
+        ],
+        timestamp: Date.now(),
+      },
       thinkingSteps: [
         { step: 1, title: 'Análise contextual (projeto ativo)', detail: `Projeto ativo: "${activePlan.customTitle}". ${elapsed} ms.` },
       ],
@@ -287,8 +314,8 @@ export function buildIntelligentFallback(
 
   const reply = pickFreshReply(
     [
-      `${namePrefix}entendi a ideia${graphNote}.${unknownNote}\nVocê quer que eu **crie um site ou página** com isso, **faça um jogo** ou só **converse/responda uma dúvida**?`,
-      `${namePrefix}me diz o que você quer construir com ${wordListText}${correctionsNote}${unknownNote} — um site personalizado, um app, um jogo ou prefere que eu explique melhor?`,
+      `${namePrefix}entendi a ideia${graphNote}.${unknownNote}\nVocê quer que eu **crie um site ou página** com isso, **faça um jogo** ou **comece um Hello World**?`,
+      `${namePrefix}me diz o que você quer construir com ${wordListText}${correctionsNote}${unknownNote} — só clicar numa opção ou mandar o comando:`,
       `${namePrefix}pra eu acertar de primeira sem inventar nada pronto: o que você quer fazer agora com isso?`,
     ],
     recentReplies
@@ -297,6 +324,18 @@ export function buildIntelligentFallback(
   return {
     reply,
     quickReplies: ['Quero um site', 'Hello World em HTML', 'Faz jogo do dino'],
+    pendingAction: {
+      kind: 'choice',
+      prompt: '',
+      summary: 'O que você quer criar?',
+      hint: 'Clique em uma opção ou responda 1, 2 ou 3',
+      options: [
+        { label: `Criar site sobre "${rawTrimmed.slice(0, 26)}"`, prompt: `cria um site sobre ${rawTrimmed.slice(0, 80)}` },
+        { label: 'Hello World em HTML', prompt: 'hello world em html' },
+        { label: 'Faz jogo do dino chrome', prompt: 'faz jogo do dino chrome' },
+      ],
+      timestamp: Date.now(),
+    },
     thinkingSteps: [
       {
         step: 1,

@@ -4,6 +4,7 @@ import type {
   GeneratedFiles,
   GenerationPlan,
   OutputMode,
+  PendingAction,
   PendingBrief,
   ThinkingStep,
 } from '../types';
@@ -15,6 +16,16 @@ import {
   parsePortugueseSentence,
 } from './ptWordParser';
 import { deepUnderstandInput } from './ptDeepResolver';
+import {
+  extractNaturalTextIntent,
+  extractPrimaryVisibleText,
+  getContextualSuggestions,
+  isNaturalConfirmation,
+  isNaturalRejection,
+  matchPendingOption,
+  normalizeBrazilianInput,
+  type ExtractedTextIntent,
+} from './ptSlangAndIntent';
 import {
   buildBriefQuestion,
   createInitialBrief,
@@ -47,6 +58,14 @@ import {
   processDevIaRequest,
   splitCompoundInstructions,
 } from '../../api/_devIaCore.js';
+import {
+  buildHtmlMasterPage,
+  HTML_MASTER_STATS,
+} from '../../api/_htmlMasterEngine.js';
+import {
+  buildCssJsMasterPage,
+  WEB_DEV_MASTER_STATS,
+} from '../../api/_cssJsMasterEngine.js';
 import { wrapScriptAsArtifact } from './scriptArtifactHelper';
 
 interface DictionaryRow {
@@ -194,6 +213,211 @@ function replaceVisibleText(
   return { next: updated, count };
 }
 
+function applyDirectTextEdit(
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  intent: NonNullable<ExtractedTextIntent>,
+  t0: number
+): RawBrainOutcome | null {
+  const esc = (s: string) => escapeHtml(s);
+  const mkSteps = (title: string, detail: string): ThinkingStep[] => [
+    { step: 1, title: 'Contexto ativo', detail: `Editando o texto visível em "${plan.customTitle}".` },
+    { step: 2, title, detail },
+    { step: 3, title: 'Persistência local', detail: `Atualizado em ${Math.max(1, Math.round(performance.now() - t0))} ms.` },
+  ];
+
+  if (intent.mode === 'replace_pair') {
+    const rSingle = replaceVisibleText(files.singleHtml, intent.fromText, intent.toText);
+    const rIndex = replaceVisibleText(files.indexHtml, intent.fromText, intent.toText);
+    const total = rSingle.count || rIndex.count;
+    if (total > 0) {
+      const steps = mkSteps(
+        'Substituição de texto',
+        `"${intent.fromText}" → "${intent.toText}" (${total} ocorrência(s)).`
+      );
+      const nextTitle =
+        normalizePt(plan.customTitle).includes(normalizePt(intent.fromText))
+          ? plan.customTitle.replace(new RegExp(escapeRegExp(intent.fromText), 'gi'), intent.toText)
+          : plan.customTitle;
+      return {
+        type: 'edit',
+        reply: `Pronto! Troquei **"${intent.fromText}"** por **"${intent.toText}"** em ${total} lugar(es) de **"${plan.customTitle}"**.`,
+        files: { ...files, singleHtml: rSingle.next, indexHtml: rIndex.next },
+        plan: { ...plan, customTitle: nextTitle, thinkingSteps: steps },
+        thinkingSteps: steps,
+        quickReplies: ['Muda a cor do texto para vermelho', 'Centraliza o texto', 'Deixa somente o texto', 'Desfaz'],
+      };
+    }
+    return null;
+  }
+
+  if (intent.mode === 'remove_substring') {
+    const rSingle = replaceVisibleText(files.singleHtml, intent.targetText, '');
+    const rIndex = replaceVisibleText(files.indexHtml, intent.targetText, '');
+    const total = rSingle.count || rIndex.count;
+    if (total > 0) {
+      const steps = mkSteps('Remoção de texto', `Removido "${intent.targetText}" (${total} ocorrência(s)).`);
+      return {
+        type: 'edit',
+        reply: `Pronto! Removi **"${intent.targetText}"** de **"${plan.customTitle}"**.`,
+        files: { ...files, singleHtml: rSingle.next, indexHtml: rIndex.next },
+        plan: { ...plan, thinkingSteps: steps },
+        thinkingSteps: steps,
+        quickReplies: ['Centraliza o texto', 'Muda a cor do texto para vermelho', 'Desfaz'],
+      };
+    }
+    return null;
+  }
+
+  // replace_all: troca o texto principal visível (<h1> ou texto direto do <body>) preservando estilo/tema!
+  const toSafe = esc(intent.toText);
+  const patchMainText = (html: string): { next: string; changed: boolean } => {
+    let next = html;
+    let changed = false;
+
+    if (/<h1([^>]*)>[\s\S]*?<\/h1>/i.test(next)) {
+      next = next.replace(/<h1([^>]*)>[\s\S]*?<\/h1>/i, (_, attrs: string) => {
+        changed = true;
+        return `<h1${attrs}>${toSafe}</h1>`;
+      });
+      if (/<title>[\s\S]*?<\/title>/i.test(next)) {
+        next = next.replace(/<title>[\s\S]*?<\/title>/i, `<title>${toSafe}</title>`);
+      }
+      return { next, changed };
+    }
+
+    // Página de texto puro ou sem <h1>: substitui o miolo do <body> preservando <style> e <script>
+    const bodyMatch = next.match(/<body([^>]*)>([\s\S]*?)<\/body>/i);
+    if (bodyMatch) {
+      const attrs = bodyMatch[1] || '';
+      const inner = bodyMatch[2] || '';
+      const preservedScripts = inner.match(/<script[\s\S]*?<\/script>/gi) || [];
+      const preservedStyles = inner.match(/<style[\s\S]*?<\/style>/gi) || [];
+      // Só substitui o body inteiro se não for um jogo/canvas complexo
+      if (!/<canvas\b/i.test(inner)) {
+        const rebuilt = `<body${attrs}>\n${toSafe}${preservedStyles.length ? `\n${preservedStyles.join('\n')}` : ''}${preservedScripts.length ? `\n${preservedScripts.join('\n')}` : ''}\n</body>`;
+        next = next.replace(/<body[^>]*>[\s\S]*?<\/body>/i, rebuilt);
+        if (/<title>[\s\S]*?<\/title>/i.test(next)) {
+          next = next.replace(/<title>[\s\S]*?<\/title>/i, `<title>${toSafe}</title>`);
+        }
+        changed = true;
+        return { next, changed };
+      }
+    }
+
+    // Último recurso: tenta trocar o texto primário detectado
+    const primary = extractPrimaryVisibleText(html);
+    if (primary && primary.length >= 2) {
+      const rep = replaceVisibleText(next, primary, intent.toText);
+      if (rep.count > 0) return { next: rep.next, changed: true };
+    }
+    return { next, changed: false };
+  };
+
+  const pSingle = patchMainText(files.singleHtml);
+  const pIndex = patchMainText(files.indexHtml);
+  if (!pSingle.changed && !pIndex.changed) return null;
+
+  const steps = mkSteps('Texto atualizado', `Texto principal alterado para "${intent.toText}".`);
+  return {
+    type: 'edit',
+    reply: `Pronto! Troquei o texto de **"${plan.customTitle}"** para **"${intent.toText}"** (mantendo seu visual atual).`,
+    files: {
+      ...files,
+      singleHtml: pSingle.changed ? pSingle.next : files.singleHtml,
+      indexHtml: pIndex.changed ? pIndex.next : files.indexHtml,
+    },
+    plan: {
+      ...plan,
+      customTitle: intent.toText.length <= 42 ? intent.toText : `${intent.toText.slice(0, 42)}…`,
+      thinkingSteps: steps,
+    },
+    thinkingSteps: steps,
+    quickReplies: ['Muda a cor do texto para vermelho', 'Centraliza o texto', 'Deixa somente o texto', 'Fundo preto', 'Desfaz'],
+  };
+}
+
+function runAnyLiveEdit(
+  db: ForjaDatabase,
+  cmdRaw: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  currentMode: OutputMode,
+  t0: number
+): RawBrainOutcome | null {
+  const br = normalizeBrazilianInput(cmdRaw);
+  const cmdNorm = br.norm;
+  const activeFilename = plan.filename || (plan.isScriptArtifact ? 'script.js' : 'index.html');
+  const activeTargetCode = plan.isScriptArtifact
+    ? files.scriptJs
+    : plan.language === 'css'
+      ? files.styleCss
+      : files.singleHtml;
+
+  // 1. Troca/remoção direta de texto natural (funciona com ou sem aspas!)
+  const textIntent = extractNaturalTextIntent(cmdRaw);
+  if (
+    textIntent &&
+    !/\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|html\s+puro|sem\s+css)\b/.test(cmdNorm)
+  ) {
+    const directText = applyDirectTextEdit(files, plan, textIntent, t0);
+    if (directText && directText.type === 'edit') return directText;
+  }
+
+  // 2. Patch especializado (games, 3D, controles, somente texto, HTML puro, comportamentos)
+  const smartPatch = trySmartLivePatch(cmdRaw, cmdNorm, files, plan, t0);
+  if (smartPatch) {
+    return {
+      type: 'edit',
+      reply: smartPatch.reply,
+      files: smartPatch.files,
+      plan: smartPatch.plan,
+      thinkingSteps: smartPatch.thinkingSteps,
+      quickReplies: smartPatch.quickReplies,
+    };
+  }
+
+  // 3. Patch estrutural/universal da API (_devIaCore)
+  const devPatch = processDevIaRequest({
+    prompt: br.expanded || cmdRaw,
+    code: activeTargetCode,
+    filename: activeFilename,
+    action: 'patch',
+    dbContext: db.querySuperbaseContext(cmdRaw),
+  });
+  if (devPatch.ok && devPatch.code && devPatch.diff?.changed) {
+    const nextFiles: GeneratedFiles = plan.isScriptArtifact
+      ? { ...files, scriptJs: devPatch.code }
+      : plan.language === 'css'
+        ? { ...files, styleCss: devPatch.code }
+        : {
+            ...files,
+            singleHtml: devPatch.code,
+            indexHtml: plan.mode === 'single' ? devPatch.code : files.indexHtml,
+          };
+    return {
+      type: 'edit',
+      reply: devPatch.reply || 'Alteração aplicada!',
+      files: nextFiles,
+      plan: {
+        ...plan,
+        thinkingSteps: devPatch.steps || [],
+        diff: devPatch.diff,
+        review: devPatch.analysis ?? null,
+        elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+      },
+      thinkingSteps: devPatch.steps || [],
+      quickReplies: devPatch.suggestions,
+    };
+  }
+
+  // 4. Regras de edição clássicas (tema, paleta, título, texto, rodapé, banner, fonte, borda, som, separar/juntar)
+  const classic = tryApplyLiveEdit(br.expanded || cmdRaw, cmdNorm, files, plan, currentMode, t0);
+  if (classic && classic.type === 'edit') return classic;
+
+  return null;
+}
+
 export type BrainOutcome =
   | {
       type: 'edit';
@@ -203,6 +427,7 @@ export type BrainOutcome =
       thinkingSteps: ThinkingStep[];
       quickReplies?: string[];
       pendingBrief?: PendingBrief | null;
+      pendingAction?: PendingAction | null;
       memory: ConversationMemory;
       bookmarklet?: string;
     }
@@ -213,6 +438,7 @@ export type BrainOutcome =
       plan: GenerationPlan;
       thinkingSteps: ThinkingStep[];
       pendingBrief: null;
+      pendingAction?: null;
       memory: ConversationMemory;
     }
   | {
@@ -220,6 +446,7 @@ export type BrainOutcome =
       reply: string;
       thinkingSteps: ThinkingStep[];
       pendingBrief?: PendingBrief | null;
+      pendingAction?: null;
       memory: ConversationMemory;
     }
   | {
@@ -228,12 +455,14 @@ export type BrainOutcome =
       thinkingSteps: ThinkingStep[];
       quickReplies?: string[];
       pendingBrief?: PendingBrief | null;
+      pendingAction?: PendingAction | null;
       memory: ConversationMemory;
     }
   | {
       type: 'build';
       resolvedPrompt?: string;
       pendingBrief?: null;
+      pendingAction?: null;
       memory: ConversationMemory;
     };
 
@@ -274,9 +503,10 @@ export function routeUserMessage(
   const inlineRef = resolveInlineMemoryRefs(rawInput, extractedMemory);
   const rawTrimmed = inlineRef.resolved;
 
+  const brInput = normalizeBrazilianInput(rawTrimmed);
   const deep = deepUnderstandInput(db, rawTrimmed);
-  // Usa o texto corrigido/expandido (gírias + typos) para entendimento, mantendo aspas intactas
-  const trimmed = deep.expandedText || rawTrimmed;
+  // Usa o texto corrigido/expandido (gírias + typos + alongamentos) mantendo aspas intactas
+  const trimmed = deep.expandedText || brInput.expanded || rawTrimmed;
   const norm = normalizePt(trimmed);
   const nn = localNN.predict(db, trimmed);
   const parsed = parsePortugueseSentence(db, trimmed);
@@ -387,8 +617,10 @@ export function routeUserMessage(
     }
     if ('reply' in out && typeof out.reply === 'string') {
       mem = recordAssistantTurnInMemory(mem, out.reply);
-      if (out.type === 'chat') {
-        const inferred = inferPendingActionFromReply(out.reply, Boolean(activeFiles));
+      if ('pendingAction' in out && out.pendingAction !== undefined) {
+        mem = setPendingAction(mem, out.pendingAction);
+      } else if (out.type === 'chat') {
+        const inferred = inferPendingActionFromReply(out.reply, Boolean(activeFiles), rawInput);
         mem = setPendingAction(mem, inferred);
       } else {
         mem = setPendingAction(mem, null);
@@ -423,82 +655,302 @@ export function routeUserMessage(
     };
   }
 
-  // 0b. Confirmação conversacional ("isso", "sim", "pode", "bora", "manda", "exato", "ok"...)
-  //     Se a assistente propôs uma ação antes (ex.: "quer que eu mude o texto para vermelho?"),
-  //     executa NA HORA em vez de procurar "isso" no dicionário!
-  const isBareConfirm =
-    !pendingBrief &&
-    /^(?:isso|isso\s+mesmo|eh\s+isso|e\s+isso|sim|s|ss|pode|pode\s+ser|pode\s+fazer|pode\s+aplicar|pode\s+mandar|pode\s+ir|faz|faz\s+isso|faca|faca\s+isso|bora|manda|manda\s+ver|manda\s+bala|manda\s+ai|ok|okay|beleza|blz|fechou|claro|com\s+certeza|exato|exatamente|aham|uhum|quero|quero\s+sim|concordo|confirmo|vai|vai\s+la|aplica|certo|perfeito|show|top|positiv[ao])(?:\s+(?:mesmo|sim|ai|por\s+favor|pfv|pf|agora|forja))?[.!?]*$/.test(
-      norm
-    );
-  const isBareReject =
-    !pendingBrief &&
-    Boolean(nextMemory.pendingAction) &&
-    /^(?:nao|n|agora\s+nao|deixa|deixa\s+quieto|cancela|cancelar|esquece|melhor\s+nao|nao\s+precisa|nop|nope)[.!?]*$/.test(
-      norm
-    );
-
-  if (isBareReject && nextMemory.pendingAction) {
-    const cancelledSummary = nextMemory.pendingAction.summary;
-    nextMemory = setPendingAction(nextMemory, null);
+  // 0a-2. Ensino direto de gírias/sinônimos pelo usuário ("aprende: bagulho = texto", "quando eu falar X quero dizer Y")
+  const learnMatch = rawInput.match(
+    /^(?:aprende|ensina|memoriza\s+que|quando\s+eu\s+(?:falar|disser|escrever))\s*[:\-]?\s*["“”']?([^="'“”]+?)["“”']?\s*(?:=|significa|quer\s+dizer|e\s+igual\s+a|é\s+igual\s+a|->|→)\s*["“”']?([^"“”']+)["“”']?$/i
+  );
+  if (learnMatch && learnMatch[1].trim().length >= 2 && learnMatch[2].trim().length >= 2) {
+    const slang = learnMatch[1].trim();
+    const meaning = learnMatch[2].trim();
+    try {
+      void db.trainWord(slang, meaning, 'USER_SYNONYM');
+    } catch {
+      // noop
+    }
     return finalizeOutcome({
       type: 'chat',
-      reply: `Beleza, não fiz "${cancelledSummary}". Me diz o que você prefere ajustar!`,
+      pendingAction: null,
+      reply: `Anotado e treinado no seu banco local! Sempre que você falar **"${slang}"**, vou entender como **"${meaning}"**. Pode testar agora!`,
+      quickReplies: getContextualSuggestions(activePlan),
       thinkingSteps: withNn([
-        { step: 1, title: 'Confirmação cancelada', detail: `Ação pendente descartada: ${cancelledSummary}.` },
+        { step: 1, title: 'Aprendizado local salvo', detail: `Sinônimo "${slang}" → "${meaning}" gravado no SQLite local (lexicon + localStorage).` },
       ]),
     });
   }
 
+  // 0b. Estado conversacional completo: REJEIÇÃO, PREENCHIMENTO DE SLOT (await_value), ESCOLHA (choice) e CONFIRMAÇÃO ("sim"/"ss"/"pode"/"bora")
+  const activePending = nextMemory.pendingAction || null;
+  const isBareReject = !pendingBrief && isNaturalRejection(rawInput);
+  const isBareConfirm = !pendingBrief && isNaturalConfirmation(rawInput);
+
+  if (isBareReject && activePending) {
+    const cancelledSummary = activePending.summary;
+    nextMemory = setPendingAction(nextMemory, null);
+    return finalizeOutcome({
+      type: 'chat',
+      pendingAction: null,
+      reply: `Beleza, cancelei **"${cancelledSummary}"**. Não mexi em nada! Me diz o que você prefere fazer agora ou clica numa sugestão:`,
+      quickReplies: getContextualSuggestions(activePlan),
+      thinkingSteps: withNn([
+        { step: 1, title: 'Ação pendente cancelada', detail: `Descartado: ${cancelledSummary}.` },
+      ]),
+    });
+  }
+
+  // 0b-1. Se o assistente estava esperando um valor exato (ex.: "Manda só o novo texto...")
+  if (!pendingBrief && activePending?.kind === 'await_value' && activePending.slot && !isBareConfirm) {
+    const isInterrupt =
+      /^(desfaz|desfazer|undo|qual\s+(?:e\s+)?meu\s+nome|o\s+que\s+voce\s+lembra|esquece\s+tudo)\b/.test(norm) ||
+      Boolean(trySolveMathOrUnit(trimmed));
+    if (!isInterrupt) {
+      const value = rawInput.replace(/^["“”'‘`]+|["“”'‘`]+$/g, '').trim();
+      nextMemory = setPendingAction(nextMemory, null);
+
+      if (activePending.slot === 'build_topic') {
+        return finalizeOutcome({ type: 'build', resolvedPrompt: value, pendingBrief: null, pendingAction: null });
+      }
+
+      if (activeFiles && activePlan) {
+        let syntheticOutcome: RawBrainOutcome | null = null;
+        if (activePending.slot === 'replace_all_text') {
+          syntheticOutcome = applyDirectTextEdit(
+            activeFiles,
+            activePlan,
+            { mode: 'replace_all', toText: value },
+            t0
+          );
+        } else if (activePending.slot === 'replace_title') {
+          syntheticOutcome = runAnyLiveEdit(db, `muda o título para "${value}"`, activeFiles, activePlan, currentMode, t0);
+        } else if (activePending.slot === 'text_color') {
+          syntheticOutcome = runAnyLiveEdit(db, `muda a cor do texto para ${value}`, activeFiles, activePlan, currentMode, t0);
+        } else if (activePending.slot === 'bg_color') {
+          syntheticOutcome = runAnyLiveEdit(db, `muda o fundo para ${value}`, activeFiles, activePlan, currentMode, t0);
+        } else if (activePending.slot === 'footer_text') {
+          syntheticOutcome = runAnyLiveEdit(db, `coloca "${value}" no rodapé`, activeFiles, activePlan, currentMode, t0);
+        } else if (activePending.slot === 'banner_text') {
+          syntheticOutcome = runAnyLiveEdit(db, `banner "${value}"`, activeFiles, activePlan, currentMode, t0);
+        }
+
+        if (syntheticOutcome && syntheticOutcome.type === 'edit') {
+          const enrichedSteps = withNn([
+            {
+              step: 1,
+              title: 'Resposta ao slot aplicada',
+              detail: `Você respondeu "${value}" para "${activePending.summary}" → aplicado imediatamente.`,
+            },
+            ...syntheticOutcome.thinkingSteps,
+          ]);
+          return finalizeOutcome({
+            ...syntheticOutcome,
+            pendingAction: null,
+            plan: { ...syntheticOutcome.plan, thinkingSteps: enrichedSteps },
+            thinkingSteps: enrichedSteps,
+          });
+        }
+      }
+    }
+  }
+
+  // 0b-2. Se o assistente apresentou opções numeradas/clicáveis (choice)
+  if (!pendingBrief && activePending?.kind === 'choice' && activePending.options?.length) {
+    const picked = matchPendingOption(rawInput, activePending.options);
+    if (picked) {
+      nextMemory = setPendingAction(nextMemory, null);
+      if (picked.slot) {
+        const promptBySlot: Record<string, { text: string; hint: string; quick: string[] }> = {
+          replace_all_text: {
+            text: `Fechado! Manda só o **novo texto** que você quer colocar em **"${activePlan?.customTitle || 'seu projeto'}"** (não precisa escrever comando, só o texto mesmo).`,
+            hint: 'Ex.: Salve galera! / Bem-vindo ao meu site / Olá!',
+            quick: ['Salve, mundo!', 'Bem-vindo!', 'Olá, tudo bem?'],
+          },
+          replace_title: {
+            text: `Fechado! Qual é o **novo título** para **"${activePlan?.customTitle || 'seu projeto'}"**?`,
+            hint: 'Ex.: Meu Projeto / Café do Bairro',
+            quick: ['Meu Projeto', 'Página Inicial'],
+          },
+          text_color: {
+            text: `Show! Qual **cor** você quer pro texto de **"${activePlan?.customTitle || 'seu projeto'}"**?`,
+            hint: 'Ex.: vermelho, azul, verde, preto, branco, dourado',
+            quick: ['vermelho', 'azul', 'verde', 'preto', 'branco'],
+          },
+          bg_color: {
+            text: `Show! Qual **cor de fundo** você quer em **"${activePlan?.customTitle || 'seu projeto'}"**?`,
+            hint: 'Ex.: preto, branco, azul, escuro',
+            quick: ['preto', 'branco', 'azul escuro', 'roxo'],
+          },
+          footer_text: {
+            text: 'Beleza! O que você quer escrever no **rodapé**?',
+            hint: 'Ex.: Feito por mim · 2026',
+            quick: ['© 2026 Meu Site', 'Feito com carinho'],
+          },
+          banner_text: {
+            text: 'Beleza! Qual texto você quer colocar no **banner do topo**?',
+            hint: 'Ex.: Promoção hoje!',
+            quick: ['Bem-vindo!', 'Novidade no ar!'],
+          },
+          build_topic: {
+            text: 'Show! Me diz em poucas palavras **o que** você quer criar que eu já começo.',
+            hint: 'Ex.: site para cafeteria / jogo do dino / calculadora',
+            quick: ['Hello World em HTML', 'Faz jogo do dino chrome', 'Quero um site'],
+          },
+        };
+        const cfg = promptBySlot[picked.slot] || promptBySlot.replace_all_text;
+        return finalizeOutcome({
+          type: 'chat',
+          reply: cfg.text,
+          quickReplies: cfg.quick,
+          pendingAction: {
+            kind: 'await_value',
+            slot: picked.slot,
+            prompt: picked.label,
+            summary: picked.label,
+            hint: cfg.hint,
+            timestamp: Date.now(),
+          },
+          thinkingSteps: withNn([
+            { step: 1, title: 'Opção selecionada', detail: `Usuário escolheu "${picked.label}". Aguardando apenas o valor.` },
+          ]),
+        });
+      }
+      if (picked.prompt) {
+        if (!activeFiles || /^(hello\s*world|cria\s+um\s+site|faz\s+(?:um\s+)?jogo|quero\s+um\s+site)/i.test(normalizePt(picked.prompt))) {
+          if (/^quero\s+um\s+site$/i.test(normalizePt(picked.prompt))) {
+            // Cai no fluxo de briefing abaixo usando o prompt escolhido
+          } else {
+            return finalizeOutcome({ type: 'build', resolvedPrompt: picked.prompt, pendingBrief: null, pendingAction: null });
+          }
+        } else if (activeFiles && activePlan) {
+          const execChoice = runAnyLiveEdit(db, picked.prompt, activeFiles, activePlan, currentMode, t0);
+          if (execChoice && execChoice.type === 'edit') {
+            const enrichedSteps = withNn([
+              { step: 1, title: 'Opção executada', detail: `Escolha "${picked.label}" → executado "${picked.prompt}".` },
+              ...execChoice.thinkingSteps,
+            ]);
+            return finalizeOutcome({
+              ...execChoice,
+              pendingAction: null,
+              plan: { ...execChoice.plan, thinkingSteps: enrichedSteps },
+              thinkingSteps: enrichedSteps,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 0b-3. Confirmação natural ("sim", "ss", "pode", "bora", "manda", "isso", "siiiiim", "uhum"...)
   if (isBareConfirm) {
-    let pending = nextMemory.pendingAction || null;
+    let pending: PendingAction | null = activePending;
     if (!pending && historyMessages.length > 0) {
       for (let i = historyMessages.length - 1; i >= 0; i--) {
         if (historyMessages[i].role === 'assistant') {
-          pending = inferPendingActionFromReply(historyMessages[i].text, Boolean(activeFiles));
+          let prevUser = '';
+          for (let j = i - 1; j >= 0; j--) {
+            if (historyMessages[j].role === 'user') {
+              prevUser = historyMessages[j].text;
+              break;
+            }
+          }
+          pending = inferPendingActionFromReply(historyMessages[i].text, Boolean(activeFiles), prevUser);
           break;
         }
       }
     }
+
     if (pending) {
+      if (pending.kind === 'choice' && pending.options?.length) {
+        const numbered = pending.options.map((o, idx) => `${idx + 1}. **${o.label}**`).join('\n');
+        return finalizeOutcome({
+          type: 'chat',
+          pendingAction: pending,
+          reply: `Boa! Só me diz **qual** dessas você quer (clica no botão ou manda o número):\n${numbered}`,
+          quickReplies: pending.options.map((o) => o.label),
+          thinkingSteps: withNn([
+            { step: 1, title: 'Escolha pendente confirmada', detail: 'Mostrando opções numeradas clicáveis para executar na hora.' },
+          ]),
+        });
+      }
+
+      if (pending.kind === 'await_value') {
+        return finalizeOutcome({
+          type: 'chat',
+          pendingAction: pending,
+          reply: `Show! Agora só manda o valor (${pending.hint || 'o texto ou cor que você quer'}) que eu já aplico direto.`,
+          thinkingSteps: withNn([
+            { step: 1, title: 'Aguardando valor', detail: `Slot pendente: ${pending.slot || 'texto'}.` },
+          ]),
+        });
+      }
+
       nextMemory = setPendingAction(nextMemory, null);
       if (pending.kind === 'build_prompt') {
-        return finalizeOutcome({ type: 'build', resolvedPrompt: pending.prompt, pendingBrief: null });
+        return finalizeOutcome({ type: 'build', resolvedPrompt: pending.prompt, pendingBrief: null, pendingAction: null });
       }
-      if (activeFiles && activePlan) {
-        const pNorm = normalizePt(pending.prompt);
-        const execPatch = trySmartLivePatch(pending.prompt, pNorm, activeFiles, activePlan, t0);
-        if (execPatch) {
+      if (activeFiles && activePlan && pending.prompt) {
+        const execAny = runAnyLiveEdit(db, pending.prompt, activeFiles, activePlan, currentMode, t0);
+        if (execAny && execAny.type === 'edit') {
           const enrichedSteps = withNn([
             {
               step: 1,
               title: 'Confirmação executada',
               detail: `Você confirmou "${rawInput}" → executei: ${pending.summary}.`,
             },
-            ...execPatch.thinkingSteps,
+            ...execAny.thinkingSteps,
           ]);
           return finalizeOutcome({
-            type: 'edit',
-            reply: execPatch.reply,
-            files: execPatch.files,
-            plan: { ...execPatch.plan, thinkingSteps: enrichedSteps },
+            ...execAny,
+            pendingAction: null,
+            plan: { ...execAny.plan, thinkingSteps: enrichedSteps },
             thinkingSteps: enrichedSteps,
-            quickReplies: execPatch.quickReplies,
           });
         }
       }
     }
-    // Mesmo sem ação pendente clara, NUNCA manda "isso"/"sim" para o dicionário!
+
+    // Fallback inteligente quando não havia NENHUMA proposta concreta pendente
+    if (activePlan) {
+      return finalizeOutcome({
+        type: 'chat',
+        reply: `Fechou! Me diz **qual** mudança você quer em **"${activePlan.customTitle}"** — clica numa opção (ou responde o número 1 a 4):`,
+        quickReplies: ['Trocar o texto', 'Mudar a cor do texto', 'Centralizar o texto', 'Deixar somente o texto'],
+        pendingAction: {
+          kind: 'choice',
+          prompt: '',
+          summary: `Escolha o que alterar em "${activePlan.customTitle}"`,
+          hint: 'Clique em uma opção ou responda 1, 2, 3 ou 4',
+          options: [
+            { label: 'Trocar o texto escrito', slot: 'replace_all_text' },
+            { label: 'Mudar a cor do texto', slot: 'text_color' },
+            { label: 'Centralizar o texto', prompt: 'centraliza o texto' },
+            { label: 'Deixar somente o texto', prompt: 'deixa somente o texto' },
+          ],
+          timestamp: Date.now(),
+        },
+        thinkingSteps: withNn([
+          { step: 1, title: 'Confirmação sem ação prévia', detail: 'Oferecendo menu interativo de escolha com preenchimento automático.' },
+        ]),
+      });
+    }
+
     return finalizeOutcome({
       type: 'chat',
-      reply: activePlan
-        ? `Beleza! Me diz rapidinho **qual alteração** você quer aplicar em **"${activePlan.customTitle}"** (ex.: *"muda a cor do texto para vermelho"*, *"deixa somente o texto"* ou *"adiciona botões de movimento embaixo"*) que eu já faço na hora.`
-        : 'Beleza! Me diz o que você quer criar ou fazer agora que eu já começo.',
-      quickReplies: activePlan
-        ? ['Deixa somente o texto', 'Muda a cor do texto para vermelho', 'Adiciona botões de movimento embaixo']
-        : ['Quero um site', 'Faz um jogo de tiro', 'Faz jogo do dino'],
+      reply: 'Show! O que você quer fazer agora? Clica numa opção ou me conta sua ideia:',
+      quickReplies: ['Hello World em HTML', 'Quero um site', 'Faz jogo do dino chrome', 'Faz um jogo de tiro'],
+      pendingAction: {
+        kind: 'choice',
+        prompt: '',
+        summary: 'Escolha por onde começar',
+        hint: 'Clique em uma opção ou responda 1, 2 ou 3',
+        options: [
+          { label: 'Hello World em HTML', prompt: 'hello world em html' },
+          { label: 'Quero um site personalizado', slot: 'build_topic' },
+          { label: 'Faz jogo do dino chrome', prompt: 'faz jogo do dino chrome' },
+          { label: 'Faz um jogo de tiro', prompt: 'faz um jogo de tiro' },
+        ],
+        timestamp: Date.now(),
+      },
       thinkingSteps: withNn([
-        { step: 1, title: 'Confirmação recebida', detail: `"${rawInput}" reconhecido como confirmação conversacional (sem buscar no dicionário).` },
+        { step: 1, title: 'Confirmação recebida', detail: `"${rawInput}" reconhecido como confirmação sem projeto aberto.` },
       ]),
     });
   }
@@ -616,13 +1068,20 @@ export function routeUserMessage(
   }
 
   // 1. Trava de negação / correção explícita — NUNCA cria site/app por cima disso!
+  //    Mas se o usuário reclamou E JÁ pediu uma alteração concreta na mesma mensagem longa, NÃO bloqueia a alteração!
+  const hasActionableCommandInside =
+    Boolean(extractNaturalTextIntent(rawTrimmed)) ||
+    /\b(troca|muda|altera|deixa|coloca|bota|poe|centraliza|pinta|adiciona|remove|apaga|tira|aumenta|diminui|cria\s+um|faz\s+(?:um\s+)?(?:site|jogo|app|hello))\b/.test(
+      norm
+    );
   const isExplicitNegation =
-    /\b(nao\s+e\s+isso|nao\s+era\s+isso|nada\s+a?\s*ver|nada\s+haver|nao\s+pedi\s+isso|nao\s+pedi\s+(site|app|jogo|nada|codigo)|eu\s+nao\s+pedi|nem\s+pedi|voce\s+errou|errou\s+feio|ta\s+errado|isso\s+ta\s+errado|para\s+de\s+inventar|para\s+com\s+isso|que\s+viagem|nao\s+faz\s+sentido|voce\s+nao\s+entendeu|vc\s+nao\s+entendeu|esquece\s+isso|cancela\s+isso|para\s+tudo|ta\s+burra|burra|nao\s+e\s+nada\s+disso)\b/.test(
+    !hasActionableCommandInside &&
+    (/\b(nao\s+e\s+isso|nao\s+era\s+isso|nada\s+a?\s*ver|nada\s+haver|nao\s+pedi\s+isso|nao\s+pedi\s+(site|app|jogo|nada|codigo)|eu\s+nao\s+pedi|nem\s+pedi|voce\s+errou|errou\s+feio|ta\s+errado|isso\s+ta\s+errado|para\s+de\s+inventar|para\s+com\s+isso|que\s+viagem|nao\s+faz\s+sentido|voce\s+nao\s+entendeu|vc\s+nao\s+entendeu|esquece\s+isso|cancela\s+isso|para\s+tudo|ta\s+burra|burra|nao\s+e\s+nada\s+disso)\b/.test(
       norm
     ) ||
-    /^(errado|negativo|nao|nope|nada\s+disso|esquece|cancela)$/.test(
-      norm.replace(/[.!?]+$/g, '').trim()
-    );
+      /^(errado|negativo|nao|nope|nada\s+disso|esquece|cancela)$/.test(
+        norm.replace(/[.!?]+$/g, '').trim()
+      ));
 
   // 2. Matemática e conversão de unidades (sem eval!)
   const mathResult = trySolveMathOrUnit(trimmed);
@@ -633,7 +1092,23 @@ export function routeUserMessage(
       : '';
     return finalizeOutcome({
       type: 'chat',
-      reply: `Entendi — desculpa por não ter acertado dessa vez. Não vou criar nada novo agora.${openCtx}\nMe diga direto o que você quer: conversar, fazer uma conta, consultar o significado de uma palavra, editar algo ou criar um aplicativo específico (ex.: "faz um site para ..." ou "faz jogo do ...").`,
+      reply: `Foi mal mesmo por não ter acertado! Não criei nada novo.${openCtx}\nMe diz direto o que quer mudar (ou clica numa opção abaixo):`,
+      quickReplies: getContextualSuggestions(activePlan),
+      pendingAction: activePlan
+        ? {
+            kind: 'choice',
+            prompt: '',
+            summary: `O que fazer em "${activePlan.customTitle}"?`,
+            hint: 'Clique em uma opção ou responda 1, 2, 3 ou 4',
+            options: [
+              { label: 'Trocar o texto escrito', slot: 'replace_all_text' },
+              { label: 'Mudar a cor do texto', slot: 'text_color' },
+              { label: 'Centralizar o texto', prompt: 'centraliza o texto' },
+              { label: 'Deixar somente o texto', prompt: 'deixa somente o texto' },
+            ],
+            timestamp: Date.now(),
+          }
+        : null,
       thinkingSteps: withNn([
         {
           step: 1,
@@ -829,6 +1304,158 @@ export function routeUserMessage(
     });
   }
 
+  // 3a-html5. Motor Mestre HTML5 (Player MP4, MP3, YouTube, PDF, Webcam, Canvas, Dropzone, 22 inputs, 108 tags)
+  //           Cria página completa standalone quando NÃO há projeto aberto, ou quando o usuário pede
+  //           explicitamente para CRIAR/EXPLICAR/MOSTRAR um novo componente HTML5.
+  //           Se há projeto aberto e o pedido é "adiciona/coloca/bota/insere", deixa cair no patch (3b) para injetar!
+  const wantsInjectIntoOpen =
+    Boolean(activeFiles && activePlan) &&
+    /\b(adiciona|adicionar|adicione|coloca|colocar|coloque|bota|botar|bote|insere|inserir|insira|poe|põe|ponha|incluir|inclui|inclua|aqui\s+dentro|nesse\s+(?:site|html|app|codigo)|nessa\s+pagina|no\s+(?:meu|site|html|app|topo|rodape|meio))\b/.test(
+      norm
+    ) &&
+    !/\b(cria|criar|crie|novo|nova|outro|outra|do\s+zero|separad[oa]|em\s+outra\s+pagina)\b/.test(norm);
+
+  const wantsStandaloneMaster = !activeFiles || !wantsInjectIntoOpen;
+  const masterPage = wantsStandaloneMaster ? buildHtmlMasterPage(rawTrimmed) : null;
+  if (masterPage && (!activeFiles || /\b(cria|criar|crie|faz|faze|faca|fazer|gera|gerar|gere|monta|montar|novo|nova|outro|outra|do\s+zero|exemplo|como\s+(?:usar|fazer|colocar)|o\s+que\s+(?:e|eh|significa)|mostra|mostrar|quero\s+(?:um|uma|ver|aprender))\b/.test(norm) || masterPage.kind === 'tag' || masterPage.kind === 'input' || masterPage.id === 'video_mp4' || masterPage.id === 'video_playlist' || masterPage.id === 'audio_mp3' || masterPage.id === 'all_inputs')) {
+    const masterSteps: ThinkingStep[] = withNn([
+      {
+        step: 1,
+        title: `Motor Mestre HTML5 (${HTML_MASTER_STATS.tags} tags · ${HTML_MASTER_STATS.inputs} inputs)`,
+        detail: `Reconheci pedido HTML5 "${masterPage.title}" (${masterPage.kind}) e montei aplicação completa 100% offline.`,
+        status: 'done',
+      },
+      {
+        step: 2,
+        title: 'Empacotamento HTML + CSS + JS',
+        detail: `Pronto em modo ${currentMode === 'separated' ? 'arquivos separados' : 'arquivo único index.html'} (${(masterPage.singleHtml.length / 1024).toFixed(1)} KB).`,
+        status: 'done',
+      },
+    ]);
+    const masterPlan: GenerationPlan = {
+      originalPrompt: rawTrimmed,
+      expandedPrompt: masterPage.title,
+      detectedTokens: [],
+      blueprintId: `html5_${masterPage.id}`,
+      blueprintTitle: masterPage.title,
+      theme: {
+        id: 'dark',
+        name: 'HTML5 Studio Dark',
+        isDark: true,
+        primary: '#2563eb',
+        accent: '#38bdf8',
+        bg: '#020617',
+        surface: '#0f172a',
+        text: '#f8fafc',
+      },
+      includedModules: ['HTML5 Nativo', masterPage.title],
+      includedAssets: [],
+      withSound: masterPage.id.includes('audio') || masterPage.id.includes('video') || masterPage.id.includes('mp4'),
+      withStorage: false,
+      appliedHtmlRules: [
+        { stepOrder: 1, title: 'HTML5 Semântico & Acessível', ruleKey: 'html5_master_semantic' },
+        { stepOrder: 2, title: 'Controles Nativos Offline', ruleKey: `html5_master_${masterPage.id}` },
+      ],
+      customTitle: masterPage.title,
+      mode: currentMode,
+      confidence: 0.99,
+      elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+      thinkingSteps: masterSteps,
+      filename: 'index.html',
+      language: 'html',
+      isScriptArtifact: false,
+    };
+    const masterFiles: GeneratedFiles = {
+      singleHtml: masterPage.singleHtml,
+      indexHtml: currentMode === 'single' ? masterPage.singleHtml : masterPage.indexHtml,
+      styleCss: masterPage.styleCss,
+      scriptJs: masterPage.scriptJs,
+    };
+    return finalizeOutcome({
+      type: 'edit',
+      reply: masterPage.reply,
+      files: masterFiles,
+      plan: masterPlan,
+      thinkingSteps: masterSteps,
+      quickReplies: [
+        'Adiciona player de áudio MP3',
+        'Mostra todos os 22 inputs HTML5',
+        'Aplica estilo glassmorphism',
+        'Adiciona botão tela cheia',
+      ],
+    });
+  }
+
+  // 3a-cssjs. Motor Enciclopédico Interativo: HTML5 Avançado + CSS3 + JavaScript (ES6+, DOM & Web APIs)
+  const cssJsPage = wantsStandaloneMaster ? buildCssJsMasterPage(rawTrimmed) : null;
+  if (cssJsPage) {
+    const cjSteps: ThinkingStep[] = withNn([
+      {
+        step: 1,
+        title: `Enciclopédia Web (${HTML_MASTER_STATS.tags} tags · ${WEB_DEV_MASTER_STATS.cssTopics} CSS · ${WEB_DEV_MASTER_STATS.jsTopics} JS)`,
+        detail: `Reconheci o tema "${cssJsPage.title}" e gerei demonstração interativa real 100% offline.`,
+        status: 'done',
+      },
+      {
+        step: 2,
+        title: 'Empacotamento do Playground',
+        detail: `Pronto em modo ${currentMode === 'separated' ? 'arquivos separados' : 'arquivo único index.html'} (${(cssJsPage.singleHtml.length / 1024).toFixed(1)} KB).`,
+        status: 'done',
+      },
+    ]);
+    const cjPlan: GenerationPlan = {
+      originalPrompt: rawTrimmed,
+      expandedPrompt: cssJsPage.title,
+      detectedTokens: [],
+      blueprintId: `webmaster_${cssJsPage.kind}_${cssJsPage.id}`,
+      blueprintTitle: cssJsPage.title,
+      theme: {
+        id: 'dark',
+        name: 'Web Dev Studio Dark',
+        isDark: true,
+        primary: '#2563eb',
+        accent: '#38bdf8',
+        bg: '#020617',
+        surface: '#0f172a',
+        text: '#f8fafc',
+      },
+      includedModules: [cssJsPage.kind.toUpperCase(), cssJsPage.title],
+      includedAssets: [],
+      withSound: cssJsPage.id === 'web-audio-api' || cssJsPage.id === 'speech-synthesis',
+      withStorage: cssJsPage.id === 'localstorage',
+      appliedHtmlRules: [
+        { stepOrder: 1, title: 'Playground Interativo Offline', ruleKey: `webmaster_${cssJsPage.id}` },
+      ],
+      customTitle: cssJsPage.title,
+      mode: currentMode,
+      confidence: 0.99,
+      elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+      thinkingSteps: cjSteps,
+      filename: 'index.html',
+      language: 'html',
+      isScriptArtifact: false,
+    };
+    const cjFiles: GeneratedFiles = {
+      singleHtml: cssJsPage.singleHtml,
+      indexHtml: currentMode === 'single' ? cssJsPage.singleHtml : cssJsPage.indexHtml,
+      styleCss: cssJsPage.styleCss,
+      scriptJs: cssJsPage.scriptJs,
+    };
+    return finalizeOutcome({
+      type: 'edit',
+      reply: cssJsPage.reply,
+      files: cjFiles,
+      plan: cjPlan,
+      thinkingSteps: cjSteps,
+      quickReplies:
+        cssJsPage.kind === 'css'
+          ? ['Ensina CSS Grid', 'Ensina clip-path', 'Ensina :has()', 'Ensina async/await']
+          : cssJsPage.kind === 'js'
+            ? ['Ensina Promises', 'Ensina Web Audio API', 'Testador de Regex', 'Ensina Flexbox']
+            : ['Ensina Popover API', 'Ensina Flexbox', 'Ensina Crypto API', 'Todos os 22 inputs'],
+    });
+  }
+
   // 3b. Se há app/jogo aberto, trata REVISÃO explícita, comandos compostos ou PATCH CIRÚRGICO!
   if (activeFiles && activePlan) {
     const isExplainAsk =
@@ -884,9 +1511,9 @@ export function routeUserMessage(
         norm
       );
     const isWebCraftEdit =
-      /\b(css|bonit[oa]|lindo|top|estiliz\w*|design|moderno|profissional|corporativ[oa]|glass\w*|vidro|fosco|neumorph\w*|neumorfismo|brutal\w*|luxo|luxuos[oa]|chique|sofisticad[oa]|elegante|pastel|kawaii|vaporwave|synthwave|retrowave|gamer|rgb|minimal\w*|clean|aumenta\w*|diminui\w*|maior|menor|gigante|enorme|minuscul[oa]|2x|3x|fonte|tipografia|letra|negrito|bold|italico|sublinhad\w*|riscad\w*|maiuscul\w*|capitaliz\w*|espacamento|sombra|borda|gradiente|degrade|preto\s+e\s+branco|grayscale|sepia|inverte|contraste|blur|desfoc\w*|brilho|saturad\w*|espelh\w*|rotacion\w*|centraliz\w*|meio\s+da\s+tela|alinha\w*|direita|esquerda|justific\w*|padding|margem|anim\w*|fade|bounce|quica\w*|pulse|pulsar|flutu\w*|treme\w*|gira\w*|pisca\w*|neon|arco-?iris|digitando|typewriter|neve|estrelas|bolhas|particulas|navbar|rodape|footer|whatsapp|zap|alterna\w*\s+.*tema|relogio|contador|cronometro|formulario|pesquisa|busca|cards?|cartoes|faq|accordion|abas|tabs|avaliacao|rating|barra\s+de\s+leitura|copiar|spinner|loading|cookies?|tarefas|to-?do|scroll\s+suave|rolagem\s+suave|avatar\s+circular|arredonda\w*\s+imag)\b/i.test(
+      /\b(css|bonit[oa]|lindo|top|estiliz\w*|design|moderno|profissional|corporativ[oa]|glass\w*|vidro|fosco|neumorph\w*|neumorfismo|brutal\w*|luxo|luxuos[oa]|chique|sofisticad[oa]|elegante|pastel|kawaii|vaporwave|synthwave|retrowave|gamer|rgb|minimal\w*|clean|aumenta\w*|diminui\w*|maior|menor|gigante|enorme|minuscul[oa]|2x|3x|fonte|tipografia|letra|negrito|bold|italico|sublinhad\w*|riscad\w*|maiuscul\w*|capitaliz\w*|espacamento|sombra|borda|gradiente|degrade|preto\s+e\s+branco|grayscale|sepia|inverte|contraste|blur|desfoc\w*|brilho|saturad\w*|espelh\w*|rotacion\w*|centraliz\w*|meio\s+da\s+tela|alinha\w*|direita|esquerda|justific\w*|padding|margem|anim\w*|fade|bounce|quica\w*|pulse|pulsar|flutu\w*|treme\w*|gira\w*|pisca\w*|neon|arco-?iris|digitando|typewriter|neve|estrelas|bolhas|particulas|navbar|rodape|footer|whatsapp|zap|alterna\w*\s+.*tema|relogio|contador|cronometro|formulario|pesquisa|busca|cards?|cartoes|faq|accordion|abas|tabs|avaliacao|rating|barra\s+de\s+leitura|copiar|spinner|loading|cookies?|tarefas|to-?do|scroll\s+suave|rolagem\s+suave|avatar\s+circular|arredonda\w*\s+imag|botao\s+3d|btn\s+3d|magnetico|ripple|onda\s+ao\s+clicar|shimmer|fujao|foge\s+do\s+mouse|voltar\s+ao\s+topo|tela\s+cheia|fullscreen|voz\s+alta|narrador|tts|compartilhar|imprimir|pdf|baixar\s+html|dropdown|menu\s+suspenso|switch|interruptor|hamburguer|menu\s+lateral|drawer|gaveta|fab|toast|notificacao\s+toast|confete|confetti|modal|popup|dialogo|tabela|precos|letreiro|marquee|carrossel|carousel|slides?|flip\s*card|card\s+3d|cartao\s+3d|linha\s+do\s+tempo|timeline|kanban|contagem\s+regressiva|countdown|temporizador|paleta\s+de\s+comandos|ctrl\s*\+?\s*k|matrix|spotlight|holofote|cursor\s+luminoso|cursor\s+personalizado|aurora|blobs?|crt|scanlines?|monitor\s+antigo|glitch|holografic[oa]|barra\s+de\s+progresso|checklist|post-?it|bloco\s+de\s+notas|gerador\s+de\s+senha|secao\s+hero|hero\s+section|tela\s+de\s+login|seletor\s+de\s+cor|color\s+picker|acessibilidade|controle\s+de\s+fonte|player\s+de\s+som|som\s+relaxante|musica\s+ambiente|banner\s+de\s+aviso|breadcrumb|badges?|etiquetas?|citacao|blockquote|skeleton|bloco\s+de\s+codigo|galeria|tooltip|html\s+semantico|estrutura\s+semantica|mp4|webm|ogg|mp3|wav|video|audio|youtube|vimeo|webcam|camera|canvas|desenho|dropzone|drag\s*(?:and|&|e)\s*drop|upload|iframe|playlist|visualizador|input\s+\w+|campo\s+\w+|todos\s+os\s+inputs?|22\s+inputs?|tag\s+[a-z0-9]+|elemento\s+[a-z0-9]+|accent-color|selection|line-clamp|aspect-ratio|scroll-?snap|prefers-reduced-motion|flexbox|clip-path|popover|regex|localstorage|webaudio|web\s+audio|crypto|uuid|intersectionobserver|resizeobserver)\b/i.test(
         norm
-      );
+      ) || /<[a-z][a-z0-9]*>/i.test(rawTrimmed);
     const isDirectDevPatch =
       isCompound ||
       isSuperbaseCreative ||
@@ -897,10 +1524,14 @@ export function routeUserMessage(
         norm
       );
 
-    if (isDirectDevPatch) {
+    const hasTextIntentInLong =
+      (brInput.isLongMessage || brInput.clauses.length > 1) &&
+      brInput.clauses.some((cl) => Boolean(extractNaturalTextIntent(cl)));
+
+    if (isDirectDevPatch && !hasTextIntentInLong) {
       const dbContext = db.querySuperbaseContext(rawTrimmed);
       const devPatch = processDevIaRequest({
-        prompt: rawTrimmed,
+        prompt: brInput.expanded || rawTrimmed,
         code: activeTargetCode,
         filename: activeFilename,
         action: 'patch',
@@ -919,7 +1550,9 @@ export function routeUserMessage(
         const enrichedSteps = withNn(devPatch.steps || []);
         return finalizeOutcome({
           type: 'edit',
-          reply: devPatch.reply || 'Modificações aplicadas passo a passo!',
+          reply: brInput.hasFrustration
+            ? `Foi mal antes — agora peguei certinho! ${devPatch.reply || 'Modificações aplicadas passo a passo!'}`
+            : devPatch.reply || 'Modificações aplicadas passo a passo!',
           files: nextFiles,
           plan: {
             ...activePlan,
@@ -934,17 +1567,83 @@ export function routeUserMessage(
       }
     }
 
-    const smartPatch = trySmartLivePatch(rawTrimmed, norm, activeFiles, activePlan, t0);
-    if (smartPatch) {
-      const enrichedSteps = withNn(smartPatch.thinkingSteps);
-      return finalizeOutcome({
-        type: 'edit',
-        reply: smartPatch.reply,
-        files: smartPatch.files,
-        plan: { ...smartPatch.plan, thinkingSteps: enrichedSteps },
-        thinkingSteps: enrichedSteps,
-        quickReplies: smartPatch.quickReplies,
-      });
+    if (!hasTextIntentInLong) {
+      const smartPatch = trySmartLivePatch(rawTrimmed, norm, activeFiles, activePlan, t0);
+      if (smartPatch) {
+        const enrichedSteps = withNn(smartPatch.thinkingSteps);
+        return finalizeOutcome({
+          type: 'edit',
+          reply: brInput.hasFrustration ? `Foi mal antes — agora peguei certinho! ${smartPatch.reply}` : smartPatch.reply,
+          files: smartPatch.files,
+          plan: { ...smartPatch.plan, thinkingSteps: enrichedSteps },
+          thinkingSteps: enrichedSteps,
+          quickReplies: smartPatch.quickReplies,
+        });
+      }
+
+      // 3b-natural. Pedido direto de troca/remoção de texto MESMO SEM ASPAS ("muda pra salve galera", "escreve oi")
+      const directIntent = extractNaturalTextIntent(rawTrimmed);
+      if (
+        directIntent &&
+        !/\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|html\s+puro|sem\s+css)\b/.test(norm)
+      ) {
+        const directRes = applyDirectTextEdit(activeFiles, activePlan, directIntent, t0);
+        if (directRes && directRes.type === 'edit') {
+          const enrichedSteps = withNn(directRes.thinkingSteps);
+          return finalizeOutcome({
+            ...directRes,
+            reply: brInput.hasFrustration ? `Foi mal antes — dessa vez entendi direto! ${directRes.reply}` : directRes.reply,
+            plan: { ...directRes.plan, thinkingSteps: enrichedSteps },
+            thinkingSteps: enrichedSteps,
+          });
+        }
+      }
+    }
+
+    // 3b-multi. Mensagens LONGAS / desabafos / múltiplas instruções encadeadas em português informal:
+    //           quebra em cláusulas e executa CADA pedido real em sequência!
+    if (brInput.isLongMessage || brInput.clauses.length > 1) {
+      let rollingFiles = activeFiles;
+      let rollingPlan = activePlan;
+      const appliedLogs: string[] = [];
+      const allSteps: ThinkingStep[] = [];
+      for (const clause of brInput.clauses) {
+        const cNorm = normalizePt(clause);
+        if (cNorm.length < 3) continue;
+        // Ignora cláusulas que são apenas reclamação/saudação sem comando
+        if (!/\b(troca|muda|altera|deixa|coloca|bota|poe|centraliza|pinta|adiciona|remove|apaga|tira|aumenta|diminui|escreve|fundo|cor|texto|titulo|tema|som|vida|boss|chefe|tiro|velocidade|botao|botoes|rodape|banner|negrito|italico|maior|menor|fonte|letra|sombra|borda)\b/.test(cNorm)) {
+          continue;
+        }
+        const stepRes = runAnyLiveEdit(db, clause, rollingFiles, rollingPlan, currentMode, t0);
+        if (stepRes && stepRes.type === 'edit') {
+          rollingFiles = stepRes.files;
+          rollingPlan = stepRes.plan;
+          const cleanLine = stepRes.reply.split('\n')[0].replace(/^(?:Pronto!?\s*|Feito!?\s*|Beleza!?\s*)/i, '').trim();
+          if (cleanLine) appliedLogs.push(cleanLine);
+          allSteps.push(...stepRes.thinkingSteps);
+        }
+      }
+      if (appliedLogs.length > 0) {
+        const intro = brInput.hasFrustration
+          ? `Desculpa a enrolação antes — li tudo o que você escreveu e já apliquei em **"${activePlan.customTitle}"**:`
+          : `Entendi tudo o que você pediu e apliquei **${appliedLogs.length} alteração(ões)** em **"${activePlan.customTitle}"**:`;
+        const enrichedSteps = withNn([
+          {
+            step: 1,
+            title: `Multi-instrução (${appliedLogs.length} aplicadas)`,
+            detail: `Mensagem analisada em ${brInput.clauses.length} trecho(s) e executada em sequência.`,
+          },
+          ...allSteps,
+        ]);
+        return finalizeOutcome({
+          type: 'edit',
+          reply: `${intro}\n- ${appliedLogs.join('\n- ')}`,
+          files: rollingFiles,
+          plan: { ...rollingPlan, thinkingSteps: enrichedSteps },
+          thinkingSteps: enrichedSteps,
+          quickReplies: getContextualSuggestions(rollingPlan),
+        });
+      }
     }
 
     // Fallback cirúrgico universal (funciona inclusive em arquivos estáticos enviados!)
@@ -968,7 +1667,7 @@ export function routeUserMessage(
       const enrichedSteps = withNn(fallbackPatch.steps || []);
       return finalizeOutcome({
         type: 'edit',
-        reply: fallbackPatch.reply || 'Modificação aplicada!',
+        reply: brInput.hasFrustration ? `Foi mal antes — agora apliquei certinho! ${fallbackPatch.reply || 'Modificação aplicada!'}` : fallbackPatch.reply || 'Modificação aplicada!',
         files: nextFiles,
         plan: {
           ...activePlan,
@@ -1312,6 +2011,7 @@ export function routeUserMessage(
     type: 'chat',
     reply: smart.reply,
     quickReplies: smart.quickReplies,
+    pendingAction: smart.pendingAction,
     thinkingSteps: withNn(smart.thinkingSteps),
   });
 }
@@ -1381,7 +2081,15 @@ function tryApplyLiveEdit(
   if (/\b(troca|muda|altera|edita).{0,10}(titulo|nome)\b/.test(norm) && !titleMatch) {
     return {
       type: 'chat',
-      reply: `Qual novo título você quer colocar em "${plan.customTitle}"? Exemplo: muda o título para "Meu Projeto".`,
+      reply: `Qual novo título você quer colocar em **"${plan.customTitle}"**? Pode mandar só o nome mesmo (sem precisar escrever comando).`,
+      pendingAction: {
+        kind: 'await_value',
+        slot: 'replace_title',
+        prompt: 'muda o título para',
+        summary: `Novo título para "${plan.customTitle}"`,
+        hint: 'Digite só o novo título',
+        timestamp: Date.now(),
+      },
       thinkingSteps: mkSteps('Detalhe necessário', 'Pedido de troca de título sem informar o novo nome.'),
     };
   }
@@ -1429,8 +2137,17 @@ function tryApplyLiveEdit(
   if (/\b(troca|muda|altera|edita|substitui).{0,12}\b(texto|palavra|frase)\b/.test(norm)) {
     return {
       type: 'chat',
-      reply: 'Me diga exatamente qual texto quer trocar e pelo quê. Exemplo: troca o texto "Bem-vindo" por "Olá, visitante!".',
-      thinkingSteps: mkSteps('Detalhe necessário', 'Pedido de edição de texto sem informar origem e destino.'),
+      reply: `Beleza! Manda só o **novo texto** que você quer colocar em **"${plan.customTitle}"** (sem precisar escrever comando) que eu já troco na hora!`,
+      quickReplies: ['Salve, mundo!', 'Olá, tudo bem?', 'Bem-vindo!'],
+      pendingAction: {
+        kind: 'await_value',
+        slot: 'replace_all_text',
+        prompt: 'troca o texto para',
+        summary: `Novo texto para "${plan.customTitle}"`,
+        hint: 'Digite só o novo texto que deve aparecer na tela',
+        timestamp: Date.now(),
+      },
+      thinkingSteps: mkSteps('Detalhe necessário', 'Pedido de edição de texto aguardando apenas o novo conteúdo.'),
     };
   }
 

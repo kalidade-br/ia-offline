@@ -12,19 +12,32 @@ import {
   FileCode2,
   FolderCode,
   GitCompare,
+  LayoutGrid,
   Loader2,
   Paperclip,
+  PenLine,
+  Search,
+  Sparkles,
   X,
 } from 'lucide-react';
 import type {
-  AutocompleteSuggestion,
   ChatMessage,
   CodeTab,
+  GenerationPlan,
   OutputMode,
+  PendingAction,
   UploadedFilePayload,
 } from '../types';
 import { ForjaDatabase } from '../engine/sqliteStore';
-import { getAutocompleteSuggestions } from '../engine/synthesizer';
+import { getContextualSuggestions } from '../engine/ptSlangAndIntent';
+import {
+  SUGGESTION_CATEGORIES,
+  getCatalogByCategory,
+  getHtmlMasterCommandCount,
+  searchLiveSuggestions,
+  type LiveSuggestionResult,
+  type SuggestionCategoryId,
+} from '../engine/htmlSuggestionCatalog';
 
 function renderProse(text: string) {
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
@@ -48,6 +61,8 @@ interface ChatPanelProps {
   isThinking?: boolean;
   thinkingStage?: string;
   liveSteps?: { title: string; status: 'done' | 'running' | 'pending' }[];
+  pendingAction?: PendingAction | null;
+  activePlan?: GenerationPlan | null;
   onModeChange: (mode: OutputMode) => void;
   onSubmitPrompt: (prompt: string, attachment?: UploadedFilePayload | null) => void;
   onSelectMessage: (msg: ChatMessage, preferredTab?: CodeTab) => void;
@@ -99,13 +114,19 @@ export function ChatPanel({
   isThinking = false,
   thinkingStage = 'Pensando na resposta…',
   liveSteps = [],
+  pendingAction = null,
+  activePlan = null,
   onModeChange,
   onSubmitPrompt,
   onSelectMessage,
 }: ChatPanelProps) {
   const [input, setInput] = useState('');
   const [focused, setFocused] = useState(false);
-  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [selectedIdx, setSelectedIdx] = useState(-1);
+  const [dismissedQuery, setDismissedQuery] = useState<string | null>(null);
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalogCategory, setCatalogCategory] = useState<SuggestionCategoryId>('recomendadas');
+  const [catalogFilter, setCatalogFilter] = useState('');
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [attachment, setAttachment] = useState<UploadedFilePayload | null>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -200,10 +221,28 @@ export function ChatPanel({
 
   const isEmpty = messages.length === 0;
 
-  const suggestions: AutocompleteSuggestion[] = useMemo(() => {
-    if (!db || !input.trim()) return [];
-    return getAutocompleteSuggestions(db, input, 5);
-  }, [db, input]);
+  const suggestions: LiveSuggestionResult[] = useMemo(() => {
+    if (!input.trim() || dismissedQuery === input) return [];
+    return searchLiveSuggestions(input, activePlan ?? null, db, 8);
+  }, [db, input, activePlan, dismissedQuery]);
+
+  const catalogItems = useMemo(() => {
+    const q = catalogFilter.trim();
+    if (q) {
+      return searchLiveSuggestions(q, activePlan ?? null, db, 24);
+    }
+    return getCatalogByCategory(catalogCategory, activePlan ?? null).map((it) => ({
+      id: it.id,
+      label: it.label,
+      phrase: it.phrase,
+      category: it.category,
+      description: it.description,
+      rare: it.rare,
+      insertOnly: it.insertOnly,
+      score: 100,
+      source: 'catalog' as const,
+    }));
+  }, [catalogCategory, catalogFilter, activePlan, db]);
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -215,21 +254,50 @@ export function ChatPanel({
     onSubmitPrompt(text || 'revisa esse código e me mostra o que posso melhorar', attachment);
     setInput('');
     setAttachment(null);
-    setSelectedIdx(0);
+    setSelectedIdx(-1);
+    setDismissedQuery(null);
+    setCatalogOpen(false);
     inputRef.current?.focus();
   };
 
   const applySuggestion = (phrase: string) => {
     setInput(phrase);
-    setSelectedIdx(0);
-    inputRef.current?.focus();
+    setSelectedIdx(-1);
+    setDismissedQuery(phrase);
+    setCatalogOpen(false);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (!el) return;
+      el.focus();
+      const emptyQuoteIdx = phrase.indexOf('""');
+      if (emptyQuoteIdx >= 0) {
+        el.setSelectionRange(emptyQuoteIdx + 1, emptyQuoteIdx + 1);
+      } else {
+        el.setSelectionRange(phrase.length, phrase.length);
+      }
+    });
+  };
+
+  const handlePickSuggestion = (item: Pick<LiveSuggestionResult, 'phrase' | 'insertOnly'>) => {
+    if (item.insertOnly) {
+      applySuggestion(item.phrase);
+      return;
+    }
+    handleSend(item.phrase);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (suggestions.length > 0 && focused) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setDismissedQuery(input);
+        setSelectedIdx(-1);
+        return;
+      }
       if (e.key === 'Tab') {
         e.preventDefault();
-        applySuggestion(suggestions[selectedIdx]?.fullPhrase || suggestions[0].fullPhrase);
+        const target = selectedIdx >= 0 ? suggestions[selectedIdx] : suggestions[0];
+        if (target) applySuggestion(target.phrase);
         return;
       }
       if (e.key === 'ArrowUp' && input.indexOf('\n') === -1) {
@@ -245,45 +313,180 @@ export function ChatPanel({
     }
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
+      if (suggestions.length > 0 && focused && selectedIdx >= 0 && suggestions[selectedIdx]) {
+        handlePickSuggestion(suggestions[selectedIdx]);
+        return;
+      }
       handleSend();
     }
   };
 
-  const composer = (
-    <div className="relative w-full">
-      {focused && suggestions.length > 0 && (
-        <div
-          className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-[#2a2a2a]"
-          role="listbox"
-          aria-label="Sugestões do banco .db"
-        >
-          <div className="border-b border-slate-100 px-3.5 py-1.5 text-[11px] font-medium text-slate-500 dark:border-neutral-700/70 dark:text-neutral-400">
-            Autocompletar do banco local · Tab completa · Enter envia
+  const catalogDrawer = catalogOpen && !isThinking ? (
+    <div className="mb-2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-[#262626]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-3 py-2 dark:border-neutral-700/80">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-neutral-100">
+          <LayoutGrid className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span>HTML5 · CSS3 · JS · {getHtmlMasterCommandCount().toLocaleString('pt-BR')}+ comandos</span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2 h-3 w-3 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={catalogFilter}
+              onChange={(e) => setCatalogFilter(e.target.value)}
+              placeholder="Filtrar…"
+              className="h-7 w-36 rounded-lg border border-slate-200 bg-slate-50 pr-2 pl-6 text-[11px] text-slate-800 outline-none focus:border-emerald-400 dark:border-neutral-700 dark:bg-[#1f1f1f] dark:text-neutral-100"
+            />
           </div>
-          {suggestions.map((s, i) => {
-            const active = i === selectedIdx;
+          <button
+            type="button"
+            onClick={() => setCatalogOpen(false)}
+            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
+            aria-label="Fechar catálogo"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {!catalogFilter.trim() && (
+        <div className="flex gap-1 overflow-x-auto border-b border-slate-100 px-2.5 py-1.5 dark:border-neutral-700/80">
+          {SUGGESTION_CATEGORIES.map((cat) => {
+            const active = catalogCategory === cat.id;
             return (
               <button
-                key={`${s.source}-${s.id}-${s.fullPhrase}`}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  handleSend(s.fullPhrase);
-                }}
-                onMouseEnter={() => setSelectedIdx(i)}
-                className={`flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left text-sm transition-colors ${
+                key={cat.id}
+                type="button"
+                onClick={() => setCatalogCategory(cat.id)}
+                className={`shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors whitespace-nowrap ${
                   active
-                    ? 'bg-slate-100 text-slate-900 dark:bg-neutral-700/70 dark:text-white'
-                    : 'text-slate-700 hover:bg-slate-50 dark:text-neutral-200 dark:hover:bg-neutral-700/40'
+                    ? 'bg-slate-900 text-white dark:bg-white dark:text-neutral-900'
+                    : 'text-slate-600 hover:bg-slate-100 dark:text-neutral-300 dark:hover:bg-neutral-700/60'
                 }`}
               >
-                <span className="truncate">{s.fullPhrase}</span>
-                <span className="flex shrink-0 items-center gap-1 text-[11px] text-slate-400 dark:text-neutral-400 whitespace-nowrap">
-                  <span>{s.category}</span>
-                  <CornerDownLeft className="h-3 w-3" />
-                </span>
+                {cat.label}
               </button>
             );
           })}
+        </div>
+      )}
+
+      <div className="grid max-h-60 grid-cols-1 gap-1.5 overflow-y-auto p-2.5 sm:grid-cols-2">
+        {catalogItems.length === 0 ? (
+          <p className="col-span-full py-4 text-center text-xs text-slate-400 dark:text-neutral-500">
+            Nenhuma sugestão encontrada para "{catalogFilter}".
+          </p>
+        ) : (
+          catalogItems.map((item) => (
+            <button
+              key={`${item.source}-${item.id}`}
+              type="button"
+              onClick={() => handlePickSuggestion(item)}
+              className="group flex flex-col items-start rounded-xl border border-slate-200/80 bg-slate-50/60 px-3 py-2 text-left transition-colors hover:border-emerald-300 hover:bg-emerald-50/50 dark:border-neutral-700/70 dark:bg-[#2f2f2f] dark:hover:border-emerald-700 dark:hover:bg-emerald-950/30"
+            >
+              <div className="flex w-full items-center justify-between gap-2">
+                <span className="truncate text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                  {item.label}
+                </span>
+                {item.rare && (
+                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                    <Sparkles className="h-2.5 w-2.5" />
+                    Rara
+                  </span>
+                )}
+              </div>
+              <span className="mt-0.5 line-clamp-1 text-[11px] text-slate-500 dark:text-neutral-400">
+                {item.description}
+              </span>
+            </button>
+          ))
+        )}
+      </div>
+    </div>
+  ) : null;
+
+  const composer = (
+    <div className="relative w-full">
+      {catalogDrawer}
+
+      {focused && suggestions.length > 0 && !catalogOpen && (
+        <div
+          className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl dark:border-neutral-700 dark:bg-[#2a2a2a]"
+          role="listbox"
+          aria-label="Sugestões ao digitar"
+        >
+          <div className="flex items-center justify-between border-b border-slate-100 px-3.5 py-1.5 text-[11px] font-medium text-slate-500 dark:border-neutral-700/70 dark:text-neutral-400">
+            <span>Sugestões ao digitar · Tab completa · ↑↓ navega · Esc fecha</span>
+            <span className="tabular-nums text-[10px] opacity-75">{suggestions.length}</span>
+          </div>
+          <div className="max-h-72 overflow-y-auto">
+            {suggestions.map((s, i) => {
+              const active = i === selectedIdx;
+              return (
+                <div
+                  key={`${s.source}-${s.id}-${s.phrase}`}
+                  onMouseEnter={() => setSelectedIdx(i)}
+                  className={`flex items-center justify-between gap-2 px-3 py-2 transition-colors ${
+                    active
+                      ? 'bg-emerald-50/80 text-slate-900 dark:bg-emerald-950/40 dark:text-white'
+                      : 'text-slate-700 hover:bg-slate-50 dark:text-neutral-200 dark:hover:bg-neutral-700/40'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      handlePickSuggestion(s);
+                    }}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <span className="truncate text-[13px] font-medium">{s.label}</span>
+                      {s.rare && (
+                        <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold text-amber-800 dark:bg-amber-900/50 dark:text-amber-300">
+                          <Sparkles className="h-2.5 w-2.5" />
+                          Rara
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-[11px] text-slate-500 dark:text-neutral-400">
+                      {s.description}
+                    </p>
+                  </button>
+                  <div className="flex shrink-0 items-center gap-1">
+                    <span className="hidden rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 dark:bg-neutral-800 dark:text-neutral-400 sm:inline">
+                      {s.category}
+                    </span>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySuggestion(s.phrase);
+                      }}
+                      title="Inserir no campo para editar"
+                      aria-label={`Inserir ${s.label} no campo`}
+                      className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-800 dark:hover:bg-neutral-700 dark:hover:text-white"
+                    >
+                      <PenLine className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        handlePickSuggestion(s);
+                      }}
+                      title={s.insertOnly ? 'Preencher' : 'Executar agora'}
+                      aria-label={s.insertOnly ? `Preencher ${s.label}` : `Executar ${s.label}`}
+                      className="rounded-lg p-1 text-emerald-600 transition-colors hover:bg-emerald-100 dark:text-emerald-400 dark:hover:bg-emerald-900/50"
+                    >
+                      <CornerDownLeft className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 
@@ -363,18 +566,25 @@ export function ChatPanel({
           value={input}
           onChange={(e) => {
             setInput(e.target.value);
-            setSelectedIdx(0);
+            setSelectedIdx(-1);
+            setDismissedQuery(null);
           }}
           onPaste={handlePaste}
           onFocus={() => setFocused(true)}
-          onBlur={() => setTimeout(() => setFocused(false), 120)}
+          onBlur={() => setTimeout(() => setFocused(false), 160)}
           onKeyDown={handleKeyDown}
           placeholder={
             attachment
               ? attachment.isImage
                 ? `Onde colocar ${attachment.name}? (ex.: "coloque o fundo do jogo com essa imagem", "usa como player" ou "só base64")`
                 : `O que modificar em ${attachment.name}? (ex.: "vida ilimitada", "revisa esse código" ou "muda o fundo para preto")`
-              : 'Envie arquivo ou imagem (Ctrl+V), peça "faz em único arquivo index.html" ou edite o código…'
+              : pendingAction?.kind === 'await_value'
+                ? pendingAction.hint || 'Digite só a sua resposta aqui…'
+                : pendingAction?.kind === 'choice'
+                  ? 'Clique numa opção acima, digite o número (1, 2, 3...) ou escreva direto o que quer…'
+                  : pendingAction
+                    ? 'Responda "sim" para aplicar, "não" para cancelar ou escreva outra coisa…'
+                    : 'Fale do seu jeito (gírias, frases longas ou comandos diretos) — eu entendo e aplico…'
           }
           className="max-h-40 w-full resize-none bg-transparent text-[15px] leading-relaxed text-slate-900 outline-none placeholder:text-slate-400 dark:text-neutral-100 dark:placeholder:text-neutral-400"
         />
@@ -399,6 +609,19 @@ export function ChatPanel({
             >
               <Paperclip className="h-3.5 w-3.5" />
               <span>Enviar arquivo / img</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setCatalogOpen((prev) => !prev)}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                catalogOpen
+                  ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200'
+                  : 'border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800'
+              }`}
+              title={`Explorar ${getHtmlMasterCommandCount().toLocaleString('pt-BR')}+ comandos e demos de HTML5, CSS3 e JavaScript (100% offline)`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>Ideias & HTML</span>
             </button>
             <div
               className="hidden sm:flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"
@@ -766,9 +989,88 @@ export function ChatPanel({
 
       {/* Composer fixo inferior */}
       <div className="shrink-0 bg-gradient-to-t from-white via-white to-white/80 px-4 pt-2 pb-4 dark:from-[#212121] dark:via-[#212121] dark:to-[#212121]/80 sm:px-6">
-        <div className="mx-auto max-w-3xl">
+        <div className="mx-auto max-w-3xl space-y-2">
+          {pendingAction && !isThinking && (
+            <div className="rounded-2xl border border-emerald-200/90 bg-emerald-50/75 px-3.5 py-2.5 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/35">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <p className="font-semibold text-emerald-950 dark:text-emerald-100">
+                    {pendingAction.kind === 'edit_prompt' || pendingAction.kind === 'build_prompt'
+                      ? `Confirmar ação: ${pendingAction.summary}`
+                      : pendingAction.summary}
+                  </p>
+                  {pendingAction.hint && (
+                    <p className="mt-0.5 text-[11px] text-emerald-800/80 dark:text-emerald-300/80">
+                      {pendingAction.hint}
+                    </p>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(pendingAction.kind === 'edit_prompt' || pendingAction.kind === 'build_prompt') && (
+                    <button
+                      type="button"
+                      onClick={() => handleSend('sim')}
+                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Sim, pode fazer</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSend('não')}
+                    className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-50 dark:border-neutral-700 dark:bg-[#2a2a2a] dark:text-neutral-300 dark:hover:bg-[#333333]"
+                  >
+                    Cancelar
+                  </button>
+                </div>
+              </div>
+              {pendingAction.kind === 'choice' && pendingAction.options && pendingAction.options.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {pendingAction.options.map((opt, idx) => (
+                    <button
+                      key={`${opt.label}-${idx}`}
+                      type="button"
+                      onClick={() => handleSend(String(idx + 1))}
+                      className="rounded-lg border border-emerald-300/80 bg-white px-2.5 py-1 text-xs font-medium text-emerald-900 transition-colors hover:bg-emerald-100/70 dark:border-emerald-800 dark:bg-[#1f2f28] dark:text-emerald-100 dark:hover:bg-emerald-900/50"
+                    >
+                      <span className="mr-1 font-semibold opacity-70">{idx + 1}.</span>
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {!pendingAction && !isThinking && !catalogOpen && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {getContextualSuggestions(activePlan ?? null).map((sug) => (
+                <button
+                  key={sug}
+                  type="button"
+                  onClick={() => handleSend(sug)}
+                  className="rounded-lg border border-slate-200/80 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-800 dark:bg-[#262626] dark:text-neutral-300 dark:hover:border-neutral-700 dark:hover:bg-[#2f2f2f]"
+                >
+                  {sug}
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={() => {
+                  setCatalogCategory('recomendadas');
+                  setCatalogOpen(true);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200/90 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>+100 opções HTML</span>
+              </button>
+            </div>
+          )}
+
           {composer}
-          <p className="mt-2 text-center text-[11px] text-slate-400 dark:text-neutral-500">
+          <p className="text-center text-[11px] text-slate-400 dark:text-neutral-500">
             Processado 100% localmente pelo arquivo forjadb_pt.db · sem API externa
           </p>
         </div>

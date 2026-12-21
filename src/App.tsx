@@ -536,20 +536,20 @@ export default function App() {
       };
 
       setStageAt(0, 'Passo 1/5 · Lembrando da conversa e do projeto…');
-      await delay(220);
-      setStageAt(1, 'Passo 2/5 · Lendo o banco de dados (.db) e biblioteca de scripts…');
-      await delay(240);
-      setStageAt(2, 'Passo 3/5 · Conectando palavras e sinônimos no grafo…');
-      await delay(240);
+      await delay(50);
+      setStageAt(1, 'Passo 2/5 · Lendo o banco de dados (.db) e scripts…');
+      await delay(50);
+      setStageAt(2, 'Passo 3/5 · Conectando palavras, gírias e sinônimos…');
+      await delay(50);
       const dbSt = forjaDb.getStats();
       const paramLabel =
         dbSt.nnTotalParams >= 1_000_000
           ? `${(dbSt.nnTotalParams / 1_000_000).toFixed(1).replace('.', ',')}M`
           : dbSt.nnTotalParams.toLocaleString('pt-BR');
       setStageAt(3, `Passo 4/5 · Avaliando ${paramLabel} de parâmetros…`);
-      await delay(210);
+      await delay(50);
       setStageAt(4, 'Passo 5/5 · Revisando contexto e montando resposta…');
-      await delay(140);
+      await delay(40);
       setLiveSteps(plannedStages.map((title) => ({ title, status: 'done' })));
 
       // Histórico de snapshots da conversa atual para suportar "desfaz / volta como estava"
@@ -1062,6 +1062,8 @@ export default function App() {
                 isThinking={isThinking}
                 thinkingStage={thinkingStage}
                 liveSteps={liveSteps}
+                pendingAction={activeMemory?.pendingAction ?? null}
+                activePlan={activePlan}
                 onModeChange={handleModeChange}
                 onSubmitPrompt={handleSubmitPrompt}
                 onSelectMessage={handleSelectMessage}

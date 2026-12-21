@@ -826,20 +826,106 @@ export function setPendingAction(
 
 export function inferPendingActionFromReply(
   replyText: string,
-  hasActiveProject: boolean
+  hasActiveProject: boolean,
+  previousUserMessage = ''
 ): PendingAction | null {
   const norm = normalizePt(replyText);
-  // Se a própria assistente fez uma pergunta propondo uma ação concreta, captura!
   if (!replyText.includes('?')) return null;
+
+  // 1. Se o assistente perguntou sobre trocar para um texto específico entre aspas (ex.: quer que eu troque o texto para "Salve"?)
+  const quoteInReply = replyText.match(
+    /(?:trocar?|troque|mudar?|mude|alterar?|altere|deixar?|deixe|colocar?|coloque|botar?|bote|escrever?|escreva|substituir?|substitua)\s+(?:o\s+|a\s+)?(?:texto|frase|t[íi]tulo|nome|escrito|mensagem)?\s*(?:atual\s+)?(?:para|pra|por)\s+["“”'‘`]([^"“”'‘`]{1,160})["“”'‘`]/i
+  );
+  if (hasActiveProject && quoteInReply) {
+    const val = quoteInReply[1].trim();
+    const isTitle = /t[íi]tulo|nome/i.test(norm);
+    return {
+      kind: 'edit_prompt',
+      prompt: isTitle ? `muda o título para "${val}"` : `deixa só escrito "${val}"`,
+      summary: isTitle ? `Mudar título para "${val}"` : `Trocar texto para "${val}"`,
+      timestamp: Date.now(),
+    };
+  }
+
+  // 2. Se o assistente pediu um valor específico (await_value)
+  if (hasActiveProject && /\bqual\s+(?:o\s+)?novo\s+t[íi]tulo\b/.test(norm)) {
+    return {
+      kind: 'await_value',
+      slot: 'replace_title',
+      prompt: 'muda o título para',
+      summary: 'Aguardando novo título',
+      hint: 'Digite só o novo título que você quer aplicar',
+      timestamp: Date.now(),
+    };
+  }
+  if (
+    hasActiveProject &&
+    /\b(?:qual\s+(?:novo\s+)?texto|me\s+diga\s+exatamente\s+qual\s+texto|manda\s+(?:so\s+)?o\s+(?:novo\s+)?texto)\b/.test(norm)
+  ) {
+    return {
+      kind: 'await_value',
+      slot: 'replace_all_text',
+      prompt: 'troca o texto para',
+      summary: 'Aguardando novo texto',
+      hint: 'Digite só o texto que deve aparecer na tela',
+      timestamp: Date.now(),
+    };
+  }
+
+  // 3. Se o assistente fez pergunta de múltipla escolha sobre o projeto aberto ("trocar o texto escrito, mudar a cor, centralizar ou adicionar um elemento?")
+  if (
+    hasActiveProject &&
+    /\btrocar\s+o\s+texto\b/.test(norm) &&
+    /\b(?:mudar\s+a\s+cor|centralizar|adicionar)\b/.test(norm)
+  ) {
+    return {
+      kind: 'choice',
+      prompt: '',
+      summary: 'Escolha o que você quer alterar',
+      hint: 'Clique em uma opção ou responda 1, 2, 3 ou 4',
+      options: [
+        { label: 'Trocar o texto escrito', slot: 'replace_all_text' },
+        { label: 'Mudar a cor do texto', slot: 'text_color' },
+        { label: 'Centralizar o texto', prompt: 'centraliza o texto' },
+        { label: 'Deixar somente o texto', prompt: 'deixa somente o texto' },
+      ],
+      timestamp: Date.now(),
+    };
+  }
+
+  // 4. Se o assistente perguntou se quer criar um site/app/jogo com a ideia (sem projeto aberto)
+  if (!hasActiveProject && /\b(?:crie?\s+um\s+site|faca?\s+um\s+jogo|criar\s+um\s+site|construir\s+com)\b/.test(norm)) {
+    const cleanPrev = previousUserMessage.trim();
+    return {
+      kind: 'choice',
+      prompt: cleanPrev ? `faz um site sobre ${cleanPrev}` : '',
+      summary: 'Escolha o que quer fazer com essa ideia',
+      hint: 'Clique em uma opção ou responda 1, 2 ou 3',
+      options: [
+        {
+          label: cleanPrev ? `Criar site sobre "${cleanPrev.slice(0, 28)}"` : 'Criar um site',
+          prompt: cleanPrev ? `cria um site sobre ${cleanPrev}` : 'quero um site',
+        },
+        {
+          label: cleanPrev ? `Criar jogo com "${cleanPrev.slice(0, 24)}"` : 'Criar um jogo',
+          prompt: cleanPrev ? `faz um jogo de ${cleanPrev}` : 'faz jogo do dino chrome',
+        },
+        { label: 'Hello World em HTML', prompt: 'hello world em html' },
+      ],
+      timestamp: Date.now(),
+    };
+  }
 
   const colorMatch = norm.match(
     /\b(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon)\b/
   );
 
+  // 5. Se a pergunta menciona explicitamente uma proposta concreta + confirmação ("quer que eu faça", "posso", "deseja")
   if (
     hasActiveProject &&
     /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|texto\s+puro)\b/.test(norm) &&
-    colorMatch
+    colorMatch &&
+    !/\bou\b/.test(norm)
   ) {
     return {
       kind: 'edit_prompt',
@@ -852,7 +938,8 @@ export function inferPendingActionFromReply(
     hasActiveProject &&
     /\b(texto|letra|letras|fonte)\b/.test(norm) &&
     colorMatch &&
-    /\b(quer|posso|deseja|vou|fazer|deixar|mudar|trocar|pintar|colocar)\b/.test(norm)
+    /\b(quer|posso|deseja|vou|fazer|deixar|mudar|trocar|pintar|colocar)\b/.test(norm) &&
+    !/\bou\b/.test(norm.slice(norm.indexOf(colorMatch[1])))
   ) {
     return {
       kind: 'edit_prompt',
@@ -863,7 +950,8 @@ export function inferPendingActionFromReply(
   }
   if (
     hasActiveProject &&
-    /\b(botoes?\s+de\s+movimento|controle(?:s)?\s+(?:na\s+tela|touch)|setas?\s+na\s+tela|movimentar)\b/.test(norm)
+    /\b(botoes?\s+de\s+movimento|controle(?:s)?\s+(?:na\s+tela|touch)|setas?\s+na\s+tela|movimentar)\b/.test(norm) &&
+    !/\bou\b/.test(norm)
   ) {
     return {
       kind: 'edit_prompt',
@@ -874,7 +962,8 @@ export function inferPendingActionFromReply(
   }
   if (
     hasActiveProject &&
-    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto)\b/.test(norm)
+    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto)\b/.test(norm) &&
+    !/\bou\b/.test(norm)
   ) {
     return {
       kind: 'edit_prompt',
@@ -896,5 +985,23 @@ export function inferPendingActionFromReply(
       timestamp: Date.now(),
     };
   }
+
+  // 6. Se a assistente disse "você quer que eu..." referenciando a mensagem anterior do usuário, recupera o comando anterior!
+  if (
+    hasActiveProject &&
+    previousUserMessage.trim().length >= 3 &&
+    /\b(quer\s+que\s+eu|posso\s+(?:fazer|aplicar|trocar|mudar|alterar)|deseja\s+que\s+eu)\b/.test(norm)
+  ) {
+    const cleanPrev = previousUserMessage.trim();
+    if (/\b(muda|troca|altera|deixa|coloca|bota|poe|tira|remove|apaga|adiciona|escreve|centraliza|pinta)\b/i.test(normalizePt(cleanPrev))) {
+      return {
+        kind: 'edit_prompt',
+        prompt: cleanPrev,
+        summary: `Executar: "${cleanPrev.slice(0, 60)}"`,
+        timestamp: Date.now(),
+      };
+    }
+  }
+
   return null;
 }

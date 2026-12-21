@@ -19,6 +19,21 @@ import {
 import { CAPABILITIES_MATRIX } from './_capabilitiesMatrix.js';
 import { applyWebCraft } from './_webCraftEngine.js';
 import {
+  HTML5_INPUT_SPECS,
+  HTML5_TAG_SPECS,
+  HTML_MASTER_STATS,
+  applyHtmlMaster,
+  buildHtmlMasterPage,
+} from './_htmlMasterEngine.js';
+import {
+  CSS_TOPIC_SPECS,
+  HTML_ADVANCED_SPECS,
+  JS_TOPIC_SPECS,
+  WEB_DEV_MASTER_STATS,
+  applyCssJsMaster,
+  buildCssJsMasterPage,
+} from './_cssJsMasterEngine.js';
+import {
   SVG_ARCHETYPES,
   SVG_PALETTES,
   SVG_WEAPONS,
@@ -42,6 +57,17 @@ export {
   SVG_BADGES,
   SVG_FX,
   SVG_TOTAL_COMBINATIONS,
+  HTML5_INPUT_SPECS,
+  HTML5_TAG_SPECS,
+  HTML_MASTER_STATS,
+  applyHtmlMaster,
+  buildHtmlMasterPage,
+  CSS_TOPIC_SPECS,
+  HTML_ADVANCED_SPECS,
+  JS_TOPIC_SPECS,
+  WEB_DEV_MASTER_STATS,
+  applyCssJsMaster,
+  buildCssJsMasterPage,
   generateSvgVariant,
   findSpriteForPrompt,
   searchSvgCatalog,
@@ -1418,6 +1444,96 @@ export function processDevIaRequest(input = {}) {
         normPt(prompt)
       ) || /\.(mp3|wav|ogg|m4a|aac|flac|webm)\b/i.test(prompt);
 
+    // 2a-html5) Motor Mestre HTML5 (player MP4, MP3, YouTube, PDF, Webcam, Canvas, Dropzone, todos os 22 inputs e 108 tags)
+    if (!isAtomicTextOnly && !isExplicitCodePatch && analysisBefore.language === 'html') {
+      const masterRes = applyHtmlMaster(code, prompt, analysisBefore.language);
+      if (masterRes.changed) {
+        const masterDiff = computeLineDiff(code, masterRes.code);
+        const analysisAfterMaster = inspectCode(masterRes.code, filename);
+        const masterSteps = [
+          ...steps,
+          {
+            step: steps.length + 1,
+            title: 'Motor Mestre HTML5 (Mídia, Inputs & Tags)',
+            detail: `${masterRes.changes.length} elemento(s) HTML5 nativo(s) adicionado(s) (100% offline).`,
+            status: 'done',
+          },
+          {
+            step: steps.length + 2,
+            title: 'Validação pós-edição e Diff',
+            detail: `Alteração concluída: +${masterDiff.added} / -${masterDiff.removed} linha(s) · Nota ${analysisBefore.score} → ${analysisAfterMaster.score}/100.`,
+            status: 'done',
+          },
+        ];
+        return {
+          ok: true,
+          engine: 'forja-dev-ia-offline-v5-html5-master',
+          action: 'patch',
+          reply: `Pronto! Adicionei em **\`${filename}\`** (**+${masterDiff.added} / -${masterDiff.removed}** linhas):\n${masterRes.changes.map((c) => `- ${c}`).join('\n')}\n\nVocê pode testar direto na **Prévia** (inclusive abrindo arquivos locais reais do seu computador).`,
+          summary: `${masterRes.changes.length} componente(s) HTML5 adicionado(s) em ${filename}.`,
+          filename,
+          language: analysisAfterMaster.language,
+          steps: masterSteps,
+          code: masterRes.code,
+          analysis: analysisAfterMaster,
+          diff: masterDiff,
+          changes: masterRes.changes,
+          suggestions: [
+            'Adiciona player de áudio MP3',
+            'Mostra todos os 22 inputs HTML5',
+            'Adiciona tag <details>',
+            'Aplica estilo glassmorphism',
+          ],
+          elapsedMs: Math.max(1, Date.now() - t0),
+        };
+      }
+    }
+
+    // 2a-cssjs) Motor Mestre CSS3, JS & HTML5 Avançado (injeções diretas e módulos interativos)
+    if (!isAtomicTextOnly && !isExplicitCodePatch && (analysisBefore.language === 'html' || analysisBefore.language === 'css')) {
+      const cssJsRes = applyCssJsMaster(code, prompt, analysisBefore.language);
+      if (cssJsRes.changed) {
+        const cjDiff = computeLineDiff(code, cssJsRes.code);
+        const analysisAfterCj = inspectCode(cssJsRes.code, filename);
+        const cjSteps = [
+          ...steps,
+          {
+            step: steps.length + 1,
+            title: 'Motor Mestre HTML5 / CSS3 / JS',
+            detail: `${cssJsRes.changes.length} recurso(s) moderno(s) aplicado(s) de forma idempotente.`,
+            status: 'done',
+          },
+          {
+            step: steps.length + 2,
+            title: 'Validação pós-edição e Diff',
+            detail: `Alteração concluída: +${cjDiff.added} / -${cjDiff.removed} linha(s) · Nota ${analysisBefore.score} → ${analysisAfterCj.score}/100.`,
+            status: 'done',
+          },
+        ];
+        return {
+          ok: true,
+          engine: 'forja-dev-ia-offline-v6-web-master',
+          action: 'patch',
+          reply: `Pronto! Apliquei em **\`${filename}\`** (**+${cjDiff.added} / -${cjDiff.removed}** linhas):\n${cssJsRes.changes.map((c) => `- ${c}`).join('\n')}`,
+          summary: `${cssJsRes.changes.length} recurso(s) CSS/JS aplicado(s) em ${filename}.`,
+          filename,
+          language: analysisAfterCj.language,
+          steps: cjSteps,
+          code: cssJsRes.code,
+          analysis: analysisAfterCj,
+          diff: cjDiff,
+          changes: cssJsRes.changes,
+          suggestions: [
+            'Ensina flexbox',
+            'Exemplo de async/await',
+            'Ensina clip-path',
+            'Mostra Web Audio API',
+          ],
+          elapsedMs: Math.max(1, Date.now() - t0),
+        };
+      }
+    }
+
     if (!isAtomicTextOnly && !isExplicitCodePatch && (analysisBefore.language === 'html' || analysisBefore.language === 'css')) {
       const craftRes = applyWebCraft(code, prompt, analysisBefore.language);
       if (craftRes.changed) {
@@ -1478,6 +1594,22 @@ export function processDevIaRequest(input = {}) {
     }
 
     let diff = computeLineDiff(code, updated);
+    if (!diff.changed && !isAtomicTextOnly && (analysisBefore.language === 'html' || analysisBefore.language === 'css')) {
+      const masterFallback = analysisBefore.language === 'html'
+        ? applyHtmlMaster(code, prompt, analysisBefore.language)
+        : { changed: false, code, changes: [] };
+      if (masterFallback.changed) {
+        updated = masterFallback.code;
+        changes.push(...masterFallback.changes);
+        steps.push({
+          step: steps.length + 1,
+          title: 'Motor Mestre HTML5 (fallback)',
+          detail: `${masterFallback.changes.length} elemento(s) HTML5 aplicado(s).`,
+          status: 'done',
+        });
+        diff = computeLineDiff(code, updated);
+      }
+    }
     if (!diff.changed && !isAtomicTextOnly && (analysisBefore.language === 'html' || analysisBefore.language === 'css')) {
       const craftFallback = applyWebCraft(code, prompt, analysisBefore.language);
       if (craftFallback.changed) {

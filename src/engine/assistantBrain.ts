@@ -43,6 +43,7 @@ import {
 import {
   computeLineDiff,
   inspectCode,
+  lookupWebStandard,
   processDevIaRequest,
   splitCompoundInstructions,
 } from '../../api/_devIaCore.js';
@@ -767,10 +768,19 @@ export function routeUserMessage(
 
   // 3b. Se há app/jogo aberto, trata REVISÃO explícita, comandos compostos ou PATCH CIRÚRGICO!
   if (activeFiles && activePlan) {
-    const isExplicitReviewAsk =
-      /\b(revisa|revisar|revise|analisa|analisar|audita|auditar|inspeciona|inspecionar|quais\s+erros|tem\s+bug|olha\s+o\s+codigo|olha\s+esse\s+codigo)\b/.test(
+    const isExplainAsk =
+      /\b(explica|explicar|explique|descreve|descrever|detalha|detalhar|entende|o\s+que\s+tem|o\s+que\s+faz|mapa\s+do\s+arquivo|estrutura\s+do\s+html|como\s+funciona\s+(?:esse|este|meu)\s+(?:html|codigo|arquivo|css|js|svg)|linha\s+\d+)\b/.test(
         norm
       ) &&
+      !/\b(corrige|corrigir|arruma|conserta|muda|troca|altera|coloca|bota|adiciona|remove|tira|ilimitad|lazy|recolor)\b/.test(
+        norm
+      );
+
+    const isExplicitReviewAsk =
+      (isExplainAsk ||
+        /\b(revisa|revisar|revise|analisa|analisar|audita|auditar|inspeciona|inspecionar|quais\s+erros|tem\s+bug|olha\s+o\s+codigo|olha\s+esse\s+codigo)\b/.test(
+          norm
+        )) &&
       !/\b(corrige|corrigir|arruma|conserta|muda|troca|altera|coloca|bota|adiciona|remove|tira|ilimitad)\b/.test(
         norm
       );
@@ -804,7 +814,7 @@ export function routeUserMessage(
     const isCompound = splitCompoundInstructions(rawTrimmed).length > 1;
     const isDirectDevPatch =
       isCompound ||
-      /\b(vidas?\s+(?:ilimitad|infinit)|imortal|god\s*mode|corrige\s+(?:todos|os\s+avisos|o\s+codigo|bugs?)|remove\s+a\s+linha|muda\s+a\s+variavel|^(?:css|js|javascript|html)\s*:)\b/i.test(
+      /\b(vidas?\s+(?:ilimitad|infinit)|imortal|god\s*mode|corrige\s+(?:todos|os\s+avisos|o\s+codigo|bugs?)|remove\s+a\s+linha|muda\s+a\s+variavel|loading\s*lazy|otimiza\w*\s+imag|svg\s+para|cor\s+do\s+svg|recolor\w*\s+svg|comentarios?|meta\s+seo|popover|dialog|^(?:css|js|javascript|html)\s*:)\b/i.test(
         norm
       );
 
@@ -1113,6 +1123,25 @@ export function routeUserMessage(
         },
       ]),
     });
+  }
+
+  // 8a. Base moderna de padrões Web (HTML5, CSS Baseline, SVG, AVIF/WebP, Web APIs)
+  if (!isExplicitBuild) {
+    const stdHit = lookupWebStandard(rawTrimmed);
+    if (stdHit && (isQuestion || /\b(o\s+que\s+e|explica|diferenca|como\s+usar|como\s+funciona|para\s+que\s+serve|significa)\b/.test(norm))) {
+      return finalizeOutcome({
+        type: 'chat',
+        reply: `**${stdHit.title}** (${stdHit.category})\n${stdHit.summary}\n\nExemplo:\n\`${stdHit.example}\``,
+        quickReplies: ['O que é popover API?', 'Diferença entre AVIF e WebP?', 'Como usar @starting-style?'],
+        thinkingSteps: withNn([
+          {
+            step: 1,
+            title: 'Base moderna de padrões Web',
+            detail: `Referência "${stdHit.title}" (${stdHit.category}) consultada em ${Math.max(1, Math.round(performance.now() - t0))} ms.`,
+          },
+        ]),
+      });
+    }
   }
 
   // 8b. Conversa natural (chat_intents com ANTI-REPETIÇÃO!) e base técnica (pt_knowledge)

@@ -127,9 +127,21 @@ export function ChatPanel({
     }
   };
 
+  const [fileError, setFileError] = useState<string | null>(null);
+
+  const formatFileSize = (bytes: number) =>
+    bytes >= 1_048_576 ? `${(bytes / 1_048_576).toFixed(2)} MB` : `${(bytes / 1024).toFixed(1)} KB`;
+
   const readFileAttachment = async (file: File) => {
-    if (!ACCEPTED_EXT.test(file.name) && file.size > 1_500_000) return;
-    if (file.size > 2_000_000) return;
+    setFileError(null);
+    if (file.size > 10_000_000) {
+      setFileError(`"${file.name}" tem ${formatFileSize(file.size)}. O limite local é 10 MB.`);
+      return;
+    }
+    if (!ACCEPTED_EXT.test(file.name) && file.size > 2_000_000) {
+      setFileError(`Formato não suportado para arquivo grande (${file.name}). Envie .html, .css, .js, .json, .svg ou .txt.`);
+      return;
+    }
     const content = await file.text();
     setAttachment({
       name: file.name,
@@ -230,13 +242,26 @@ export function ChatPanel({
       )}
 
       <div className="rounded-3xl border border-slate-200/90 bg-white px-4 pt-3 pb-2.5 shadow-sm transition-shadow focus-within:border-slate-300 focus-within:shadow-md dark:border-neutral-700 dark:bg-[#2f2f2f] dark:focus-within:border-neutral-600">
+        {fileError && (
+          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/80 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200">
+            <span className="truncate">{fileError}</span>
+            <button
+              type="button"
+              onClick={() => setFileError(null)}
+              className="rounded p-0.5 hover:bg-amber-200/60 dark:hover:bg-amber-900/60"
+              aria-label="Fechar aviso"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
         {attachment && (
           <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
             <div className="flex min-w-0 items-center gap-2">
               <FileCode2 className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate font-semibold">{attachment.name}</span>
               <span className="shrink-0 opacity-70 tabular-nums">
-                {attachment.language.toUpperCase()} · {(attachment.size / 1024).toFixed(1)} KB
+                {attachment.language.toUpperCase()} · {formatFileSize(attachment.size)}
               </span>
             </div>
             <button
@@ -284,7 +309,7 @@ export function ChatPanel({
               type="button"
               onClick={() => fileRef.current?.click()}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
-              title="Enviar arquivo estático (.html, .css, .js, .json, .svg)"
+              title="Enviar arquivo estático até 10 MB (.html, .css, .js, .json, .svg)"
             >
               <Paperclip className="h-3.5 w-3.5" />
               <span>Enviar arquivo</span>
@@ -397,7 +422,7 @@ export function ChatPanel({
         <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-emerald-500 bg-emerald-50/90 text-emerald-900 dark:bg-emerald-950/85 dark:text-emerald-100">
           <Paperclip className="mb-2 h-8 w-8" />
           <p className="text-sm font-semibold">Solte seu arquivo estático aqui</p>
-          <p className="text-xs opacity-75">.html, .css, .js, .ts, .json, .svg ou .txt</p>
+          <p className="text-xs opacity-75">.html, .css, .js, .ts, .json, .svg ou .txt (até 10 MB)</p>
         </div>
       )}
       <div className="flex-1 overflow-y-auto px-4 py-6 sm:px-6">
@@ -410,7 +435,7 @@ export function ChatPanel({
                     <div className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs text-slate-600 dark:border-neutral-700 dark:bg-[#262626] dark:text-neutral-300">
                       <FileCode2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                       <span className="font-medium">{msg.attachment.name}</span>
-                      <span className="opacity-60">({(msg.attachment.size / 1024).toFixed(1)} KB)</span>
+                      <span className="opacity-60">({formatFileSize(msg.attachment.size)})</span>
                     </div>
                   )}
                   <div className="max-w-[82%] rounded-3xl bg-slate-100 px-4 py-2.5 text-[15px] leading-relaxed text-slate-900 dark:bg-[#2f2f2f] dark:text-neutral-100">

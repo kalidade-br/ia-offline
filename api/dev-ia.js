@@ -2,7 +2,7 @@
 // 100% offline/gratuita — zero chaves externas ou APIs pagas.
 import { processDevIaRequest, SCRIPT_TEMPLATES } from './_devIaCore.js';
 
-const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_BODY_BYTES = 8 * 1024 * 1024; // 8 MB (suporta HTMLs grandes de 1MB+ com Base64)
 
 function setHeaders(res) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -105,7 +105,7 @@ export default async function handler(req, res) {
 
     if (code.length > MAX_BODY_BYTES) {
       res.statusCode = 413;
-      res.end(JSON.stringify({ ok: false, error: 'Código excede o limite de 2 MB.' }));
+      res.end(JSON.stringify({ ok: false, error: 'Código excede o limite de 8 MB.' }));
       return;
     }
 
@@ -116,7 +116,7 @@ export default async function handler(req, res) {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg === 'PAYLOAD_TOO_LARGE') {
       res.statusCode = 413;
-      res.end(JSON.stringify({ ok: false, error: 'Payload excede o limite máximo de 2 MB.' }));
+      res.end(JSON.stringify({ ok: false, error: 'Payload excede o limite máximo de 8 MB.' }));
       return;
     }
     if (msg === 'INVALID_JSON') {

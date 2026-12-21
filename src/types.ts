@@ -60,6 +60,39 @@ export interface CodeReviewReport {
   colors: { hex: string; count: number }[];
   texts: { tag: string; text: string; line: number }[];
   issues: { severity: 'error' | 'warn' | 'info'; line: number; rule: string; message: string }[];
+  sections?: {
+    tag: string;
+    label: string;
+    startLine: number;
+    endLine: number;
+    lineCount: number;
+    bytes: number;
+    meaning: string;
+  }[];
+  media?: {
+    imgTotal: number;
+    imgBase64: number;
+    imgExternal: number;
+    imgLazy: number;
+    imgMissingAlt: number;
+    imageFormats: Record<string, number>;
+    base64Count: number;
+    base64Bytes: number;
+    base64SharePct: number;
+    pictureCount: number;
+    svgCount: number;
+    svgPaths: number;
+    svgCircles: number;
+    svgRects: number;
+    svgGradients: number;
+    svgFilters: number;
+    svgAnims: number;
+    canvasCount: number;
+    videoCount: number;
+    audioCount: number;
+  };
+  modernFeatures?: string[];
+  jsApis?: string[];
   summary: string;
 }
 

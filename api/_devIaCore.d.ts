@@ -34,6 +34,39 @@ export interface DevIaAnalysis {
   colors: { hex: string; count: number }[];
   texts: { tag: string; text: string; line: number }[];
   issues: DevIaIssue[];
+  sections?: {
+    tag: string;
+    label: string;
+    startLine: number;
+    endLine: number;
+    lineCount: number;
+    bytes: number;
+    meaning: string;
+  }[];
+  media?: {
+    imgTotal: number;
+    imgBase64: number;
+    imgExternal: number;
+    imgLazy: number;
+    imgMissingAlt: number;
+    imageFormats: Record<string, number>;
+    base64Count: number;
+    base64Bytes: number;
+    base64SharePct: number;
+    pictureCount: number;
+    svgCount: number;
+    svgPaths: number;
+    svgCircles: number;
+    svgRects: number;
+    svgGradients: number;
+    svgFilters: number;
+    svgAnims: number;
+    canvasCount: number;
+    videoCount: number;
+    audioCount: number;
+  };
+  modernFeatures?: string[];
+  jsApis?: string[];
   summary: string;
 }
 
@@ -90,4 +123,6 @@ export const SCRIPT_TEMPLATES: {
 export function inspectCode(code: string, filename?: string): DevIaAnalysis;
 export function computeLineDiff(before: string, after: string, maxLines?: number): DevIaDiff;
 export function splitCompoundInstructions(prompt: string): string[];
+export function explainCode(code: string, prompt?: string, filename?: string, analysis?: DevIaAnalysis | null): string;
+export function lookupWebStandard(prompt: string): { key: string; category: string; title: string; summary: string; example: string } | null;
 export function processDevIaRequest(input?: DevIaRequest): DevIaResponse;

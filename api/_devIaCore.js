@@ -1,8 +1,16 @@
 // Forja — Motor Cirúrgico Offline de Revisão, Edição Passo a Passo e Geração
 // Pure ES Module — compartilhado entre o app React e a API Vercel (/api/dev-ia.js).
 import { matchScriptOrBookmarklet, SCRIPT_TEMPLATES } from './_scriptsLibrary.js';
+import {
+  analyzeMediaAndSvg,
+  buildStructureMap,
+  detectModernFeatures,
+  explainCode,
+  maskBase64Blobs,
+} from './_largeFileAnalyzer.js';
+import { lookupWebStandard, WEB_STANDARDS } from './_webStandardsData.js';
 
-export { SCRIPT_TEMPLATES };
+export { SCRIPT_TEMPLATES, WEB_STANDARDS, explainCode, lookupWebStandard };
 
 const PT_COLORS = {
   preto: '#09090b', preta: '#09090b',
@@ -108,8 +116,10 @@ function lineNumberAt(text, index) {
 // =========================================================================
 export function inspectCode(code, filename = 'index.html') {
   const src = String(code || '');
-  const lines = src.split(/\r?\n/);
-  const language = detectLanguage(src, filename);
+  // Mascara Base64 para manter análise ultra-rápida mesmo em HTML de 1MB–8MB!
+  const { masked } = maskBase64Blobs(src);
+  const lines = masked.split(/\r?\n/);
+  const language = detectLanguage(masked.slice(0, 4000), filename);
   const issues = [];
   const variables = [];
   const seenVars = new Set();
@@ -117,8 +127,8 @@ export function inspectCode(code, filename = 'index.html') {
   // Variáveis de jogo / app com número de linha e valor atual
   const varRx = /\b(?:let|const|var)?\s*(lives?|vidas?|hp|health|saude|hearts?|corac(?:oes|ao)|score|pontos?|pts|speed|velocidade|vel|gravity|gravidade|jump(?:Force|Power)?|pulo|damage|dano|ammo|municao|bullets?|balas?|coins?|moedas?|timer?|tempo|level|nivel|fase|wave|onda|cd|cooldown)\s*([=:])\s*(-?\d+(?:\.\d+)?|['"`][^'"`]{0,20}['"`]|true|false)/gi;
   let m;
-  while ((m = varRx.exec(src)) !== null) {
-    const line = lineNumberAt(src, m.index);
+  while ((m = varRx.exec(masked)) !== null) {
+    const line = lineNumberAt(masked, m.index);
     const name = m[1];
     const value = m[3];
     const key = `${name}:${line}`;
@@ -134,7 +144,7 @@ export function inspectCode(code, filename = 'index.html') {
   }
 
   // Cores dominantes encontradas
-  const colorMatches = src.match(/#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b/g) || [];
+  const colorMatches = masked.match(/#[0-9a-fA-F]{6}\b|#[0-9a-fA-F]{3}\b/g) || [];
   const colorFreq = new Map();
   for (const c of colorMatches) {
     const lc = c.toLowerCase();
@@ -148,46 +158,46 @@ export function inspectCode(code, filename = 'index.html') {
   // Funções encontradas
   const fnNames = [];
   const fnRx = /\bfunction\s+([a-zA-Z_$][\w$]*)\s*\(|\b(?:const|let)\s+([a-zA-Z_$][\w$]*)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>/g;
-  while ((m = fnRx.exec(src)) !== null && fnNames.length < 30) {
-    fnNames.push({ name: m[1] || m[2], line: lineNumberAt(src, m.index) });
+  while ((m = fnRx.exec(masked)) !== null && fnNames.length < 30) {
+    fnNames.push({ name: m[1] || m[2], line: lineNumberAt(masked, m.index) });
   }
 
   // Textos visíveis (títulos e botões)
   const texts = [];
   const tagTextRx = /<(title|h1|h2|h3|button|a)\b[^>]*>([^<]{1,60})<\/\1>/gi;
-  while ((m = tagTextRx.exec(src)) !== null && texts.length < 20) {
+  while ((m = tagTextRx.exec(masked)) !== null && texts.length < 20) {
     const clean = m[2].trim();
-    if (clean) texts.push({ tag: m[1].toLowerCase(), text: clean, line: lineNumberAt(src, m.index) });
+    if (clean) texts.push({ tag: m[1].toLowerCase(), text: clean, line: lineNumberAt(masked, m.index) });
   }
 
   // Checagens reais de qualidade, bugs e acessibilidade
   if (language === 'html') {
-    if (!/<!doctype\s+html>/i.test(src)) {
+    if (!/<!doctype\s+html>/i.test(masked)) {
       issues.push({ severity: 'warn', line: 1, rule: 'doctype', message: 'Falta <!DOCTYPE html> no início do arquivo.' });
     }
-    if (!/<meta\s[^>]*charset=/i.test(src)) {
+    if (!/<meta\s[^>]*charset=/i.test(masked)) {
       issues.push({ severity: 'warn', line: 1, rule: 'charset', message: 'Falta <meta charset="UTF-8"> (pode quebrar acentos).' });
     }
-    if (!/<meta\s[^>]*name=["']viewport["']/i.test(src)) {
+    if (!/<meta\s[^>]*name=["']viewport["']/i.test(masked)) {
       issues.push({ severity: 'warn', line: 1, rule: 'viewport', message: 'Falta meta viewport para responsividade em celular.' });
     }
-    if (!/<title>[^<]+<\/title>/i.test(src)) {
+    if (!/<title>[^<]+<\/title>/i.test(masked)) {
       issues.push({ severity: 'info', line: 1, rule: 'title', message: 'Tag <title> ausente ou vazia.' });
     }
-    if (!/<html[^>]*\blang=/i.test(src)) {
+    if (!/<html[^>]*\blang=/i.test(masked)) {
       issues.push({ severity: 'info', line: 1, rule: 'lang', message: 'Recomendado adicionar lang="pt-BR" na tag <html>.' });
     }
     // Imagens sem alt
     const imgRx = /<img\b([^>]*)>/gi;
-    while ((m = imgRx.exec(src)) !== null) {
+    while ((m = imgRx.exec(masked)) !== null) {
       if (!/\balt\s*=/i.test(m[1])) {
-        issues.push({ severity: 'warn', line: lineNumberAt(src, m.index), rule: 'img-alt', message: 'Tag <img> sem atributo alt (acessibilidade).' });
+        issues.push({ severity: 'warn', line: lineNumberAt(masked, m.index), rule: 'img-alt', message: 'Tag <img> sem atributo alt (acessibilidade).' });
       }
     }
     // Botões sem type
     let btnNoType = 0;
     const btnRx = /<button\b([^>]*)>/gi;
-    while ((m = btnRx.exec(src)) !== null) {
+    while ((m = btnRx.exec(masked)) !== null) {
       if (!/\btype\s*=/i.test(m[1])) btnNoType++;
     }
     if (btnNoType > 0) {
@@ -196,7 +206,7 @@ export function inspectCode(code, filename = 'index.html') {
     // IDs duplicados
     const idMap = new Map();
     const idRx = /\bid=["']([^"']+)["']/gi;
-    while ((m = idRx.exec(src)) !== null) {
+    while ((m = idRx.exec(masked)) !== null) {
       const id = m[1];
       idMap.set(id, (idMap.get(id) || 0) + 1);
     }
@@ -210,8 +220,8 @@ export function inspectCode(code, filename = 'index.html') {
   if (language === 'html' || language === 'javascript' || language === 'typescript') {
     // Balanço de chaves/parênteses nos scripts
     const jsBlock = language === 'html'
-      ? [...src.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((x) => x[1]).join('\n')
-      : src;
+      ? [...masked.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)].map((x) => x[1]).join('\n')
+      : masked;
     if (jsBlock.trim()) {
       const braceOpen = (jsBlock.match(/\{/g) || []).length;
       const braceClose = (jsBlock.match(/\}/g) || []).length;
@@ -224,10 +234,10 @@ export function inspectCode(code, filename = 'index.html') {
         });
       }
       if (/\beval\s*\(/.test(jsBlock)) {
-        issues.push({ severity: 'error', line: lineNumberAt(src, src.indexOf('eval(')), rule: 'no-eval', message: 'Uso de eval() detectado — risco de segurança e lentidão.' });
+        issues.push({ severity: 'error', line: lineNumberAt(masked, masked.indexOf('eval(')), rule: 'no-eval', message: 'Uso de eval() detectado — risco de segurança e lentidão.' });
       }
       if (/\bdocument\.write\s*\(/.test(jsBlock)) {
-        issues.push({ severity: 'warn', line: lineNumberAt(src, src.indexOf('document.write(')), rule: 'no-doc-write', message: 'document.write() bloqueia carregamento; prefira createElement/appendChild.' });
+        issues.push({ severity: 'warn', line: lineNumberAt(masked, masked.indexOf('document.write(')), rule: 'no-doc-write', message: 'document.write() bloqueia carregamento; prefira createElement/appendChild.' });
       }
       if (/\bvar\s+[a-zA-Z_$]/.test(jsBlock)) {
         const count = (jsBlock.match(/\bvar\s+[a-zA-Z_$]/g) || []).length;
@@ -238,7 +248,7 @@ export function inspectCode(code, filename = 'index.html') {
         issues.push({ severity: 'info', line: 1, rule: 'console-log', message: `${count} chamada(s) console.log() encontradas.` });
       }
       if (/\balert\s*\(/.test(jsBlock)) {
-        issues.push({ severity: 'info', line: lineNumberAt(src, src.indexOf('alert(')), rule: 'avoid-alert', message: 'alert() trava a interface; pode trocar por toast/modal customizado.' });
+        issues.push({ severity: 'info', line: lineNumberAt(masked, masked.indexOf('alert(')), rule: 'avoid-alert', message: 'alert() trava a interface; pode trocar por toast/modal customizado.' });
       }
     }
   }
@@ -255,6 +265,9 @@ export function inspectCode(code, filename = 'index.html') {
   const warnCount = issues.filter((i) => i.severity === 'warn').length;
   const infoCount = issues.filter((i) => i.severity === 'info').length;
   const score = Math.max(20, Math.min(100, 100 - errorCount * 22 - warnCount * 8 - infoCount * 2));
+  const { sections } = buildStructureMap(src, language);
+  const media = analyzeMediaAndSvg(src);
+  const { modern: modernFeatures, apis: jsApis } = detectModernFeatures(src);
 
   return {
     filename,
@@ -262,29 +275,34 @@ export function inspectCode(code, filename = 'index.html') {
     lines: lines.length,
     bytes: src.length,
     score,
-    hasStyle: /<style[\s>]/i.test(src) || language === 'css',
-    hasScript: /<script[\s>]/i.test(src) || language === 'javascript' || language === 'typescript',
-    hasCanvas: /<canvas[\s>]/i.test(src),
-    hasLocalStorage: /localStorage/.test(src),
+    hasStyle: /<style[\s>]/i.test(masked) || language === 'css',
+    hasScript: /<script[\s>]/i.test(masked) || language === 'javascript' || language === 'typescript',
+    hasCanvas: /<canvas[\s>]/i.test(masked),
+    hasLocalStorage: /localStorage/.test(masked),
     functions: fnNames,
     variables,
     colors,
     texts,
     issues,
-    summary: `${lines.length} linhas (${language.toUpperCase()}) · Nota ${score}/100 · ${errorCount} erro(s), ${warnCount} aviso(s), ${infoCount} dica(s).`,
+    sections,
+    media,
+    modernFeatures,
+    jsApis,
+    summary: `${lines.length} linhas (${language.toUpperCase()}) · ${src.length >= 1024 * 1024 ? (src.length / (1024 * 1024)).toFixed(2) + ' MB' : (src.length / 1024).toFixed(1) + ' KB'} · Nota ${score}/100 · ${sections.length} bloco(s) · ${errorCount} erro(s), ${warnCount} aviso(s).`,
   };
 }
 
 // =========================================================================
-// 2. DIFF UNIFICADO LINHA A LINHA (Antes vs Depois)
+// 2. DIFF UNIFICADO LINHA A LINHA (Antes vs Depois — seguro para arquivos 1MB+)
 // =========================================================================
 export function computeLineDiff(before, after, maxLines = 400) {
-  const a = String(before || '').split(/\r?\n/);
-  const b = String(after || '').split(/\r?\n/);
-
   if (before === after) {
     return { added: 0, removed: 0, changed: false, rows: [] };
   }
+  const safeBefore = String(before || '').length > 150_000 ? maskBase64Blobs(before).masked : String(before || '');
+  const safeAfter = String(after || '').length > 150_000 ? maskBase64Blobs(after).masked : String(after || '');
+  const a = safeBefore.split(/\r?\n/);
+  const b = safeAfter.split(/\r?\n/);
 
   // Prefixo e sufixo comuns para manter o algoritmo super rápido em arquivos grandes
   let start = 0;
@@ -863,6 +881,67 @@ function applySingleInstruction(code, instruction, language, steps, changes) {
     }
   }
 
+  // --- K2) OTIMIZAÇÕES DE IMAGENS, SVG, COMENTÁRIOS, SEO, POPOVER & DIALOG HTML5 ---
+  if (/\b(loading\s*lazy|lazy\s*load|otimiza\w*\s+imag|melhora\w*\s+imag)\b/.test(norm) && language === 'html') {
+    let fixed = 0;
+    next = next.replace(/<img\b([^>]*)>/gi, (full, attrs) => {
+      let nextAttrs = attrs;
+      if (!/\bloading\s*=/i.test(nextAttrs)) { nextAttrs += ' loading="lazy"'; fixed++; }
+      if (!/\bdecoding\s*=/i.test(nextAttrs)) nextAttrs += ' decoding="async"';
+      if (!/\balt\s*=/i.test(nextAttrs)) nextAttrs += ' alt=""';
+      return `<img${nextAttrs}>`;
+    });
+    if (fixed > 0) {
+      const msg = `Otimizadas ${fixed} imagem(ns) com loading="lazy" e decoding="async".`;
+      pushStep('Otimização de imagens', msg); changes.push(msg); return next;
+    }
+  }
+
+  if (/\bsvg\b/.test(norm) && findColorToken(raw, norm)) {
+    const c = findColorToken(raw, norm);
+    let svgHits = 0;
+    next = next.replace(/<svg\b[\s\S]*?<\/svg>/gi, (block) => {
+      svgHits++;
+      return block
+        .replace(/(\bfill\s*=\s*["'])(?!none|url\()[^"']+(["'])/gi, `$1${c.hex}$2`)
+        .replace(/(\bstroke\s*=\s*["'])(?!none|url\()[^"']+(["'])/gi, `$1${c.hex}$2`);
+    });
+    if (svgHits > 0) {
+      const msg = `Cor de ${svgHits} gráfico(s) SVG atualizada para ${c.label} (${c.hex}).`;
+      pushStep('Recolorização SVG', msg); changes.push(msg); return next;
+    }
+  }
+
+  if (/\b(remove|tira|apaga|limpa)\s+(?:os\s+)?comentarios?\b/.test(norm)) {
+    let count = 0;
+    if (language === 'html') {
+      next = next.replace(/<!--[\s\S]*?-->/g, () => { count++; return ''; });
+    }
+    next = next.replace(/\/\*[\s\S]*?\*\//g, () => { count++; return ''; });
+    if (count > 0) {
+      const msg = `${count} comentário(s) removido(s) do código.`;
+      pushStep('Limpeza de comentários', msg); changes.push(msg); return next;
+    }
+  }
+
+  if (/\b(adiciona|coloca|bota)\s+(?:meta\s+)?seo\b/.test(norm) && language === 'html') {
+    const metaBlock = `  <meta name="description" content="Página otimizada com HTML5 semântico e SEO." />\n  <meta property="og:type" content="website" />\n  <meta name="theme-color" content="#0f172a" />`;
+    if (/<\/head>/i.test(next) && !/name=["']description["']/i.test(next)) {
+      next = next.replace(/<\/head>/i, `${metaBlock}\n</head>`);
+      const msg = 'Meta tags de SEO (description, og:type, theme-color) adicionadas no <head>.';
+      pushStep('SEO adicionado', msg); changes.push(msg); return next;
+    }
+  }
+
+  if (/\b(adiciona|coloca|cria)\s+(?:um\s+)?(?:popover|dialog|modal\s+nativo)\b/.test(norm) && language === 'html') {
+    const snippet = /\bpopover\b/.test(norm)
+      ? `<button popovertarget="forja-pop" type="button" style="position:fixed;bottom:16px;right:16px;z-index:999;padding:8px 14px;border-radius:10px;border:none;background:#0f172a;color:#fff;cursor:pointer;">Abrir Menu (Popover)</button>\n<div id="forja-pop" popover style="padding:16px;border-radius:12px;border:1px solid #cbd5e1;box-shadow:0 16px 40px rgba(0,0,0,.2);"><strong>Popover HTML5 nativo</strong><p>Clique fora ou aperte ESC para fechar!</p></div>`
+      : `<button type="button" onclick="document.getElementById('forja-dlg').showModal()" style="position:fixed;bottom:16px;right:16px;z-index:999;padding:8px 14px;border-radius:10px;border:none;background:#0f172a;color:#fff;cursor:pointer;">Abrir Modal (&lt;dialog&gt;)</button>\n<dialog id="forja-dlg" closedby="any" style="border:none;border-radius:16px;padding:22px;max-width:360px;box-shadow:0 24px 60px rgba(0,0,0,.3);"><form method="dialog"><h3 style="margin-top:0">Dialog HTML5 nativo</h3><p>Foco acessível e tecla ESC automáticos!</p><button type="submit">Fechar</button></form></dialog>`;
+    next = injectHtmlBeforeBodyClose(next, snippet);
+    const msg = /\bpopover\b/.test(norm) ? 'Popover HTML5 nativo adicionado.' : 'Elemento <dialog> HTML5 nativo adicionado.';
+    pushStep('HTML5 moderno inserido', msg); changes.push(msg); return next;
+  }
+
   // --- L) REMOVER LINHA ESPECÍFICA ("remove a linha 12") ---
   const delLineMatch = norm.match(/\b(?:remove|apaga|exclui|tira)\s+(?:a\s+)?linha\s+(\d+)\b/);
   if (delLineMatch) {
@@ -936,15 +1015,74 @@ export function processDevIaRequest(input = {}) {
     }
   }
 
-  // 2) Se há código enviado (arquivo estático ou projeto aberto)
+  // 1b) Pergunta sobre padrões modernos HTML5 / CSS / SVG / Imagens / Web APIs
+  const stdHit = lookupWebStandard(prompt);
+  if (stdHit && !code.trim()) {
+    steps.push(
+      { step: 1, title: `Consulta à base ${stdHit.category}`, detail: `Encontrado: "${stdHit.title}".`, status: 'done' }
+    );
+    return {
+      ok: true,
+      engine: 'forja-dev-ia-offline-v2',
+      action: 'chat',
+      reply: `**${stdHit.title}** *(${stdHit.category})*\n\n${stdHit.summary}\n\n\`\`\`${stdHit.category.includes('CSS') ? 'css' : stdHit.category.includes('JS') ? 'js' : 'html'}\n${stdHit.example}\n\`\`\``,
+      summary: stdHit.title,
+      filename,
+      language: 'text',
+      steps,
+      code: '',
+      analysis: null,
+      diff: { added: 0, removed: 0, changed: false, rows: [] },
+      changes: [],
+      suggestions: ['O que é Popover API?', 'O que é field-sizing no CSS?', 'Diferença entre AVIF e WebP'],
+      elapsedMs: Math.max(1, Date.now() - t0),
+    };
+  }
+
+  // 2) Se há código enviado (arquivo estático ou projeto aberto — suporta 1MB–8MB+!)
   if (code.trim()) {
     const analysisBefore = inspectCode(code, filename);
     steps.push({
       step: 1,
       title: `Leitura completa de ${filename}`,
-      detail: `${analysisBefore.lines} linha(s) analisadas (${analysisBefore.language.toUpperCase()}) · ${analysisBefore.functions.length} função(ões), ${analysisBefore.variables.length} variável(is) mapeadas.`,
+      detail: `${analysisBefore.lines.toLocaleString('pt-BR')} linha(s) analisadas (${analysisBefore.language.toUpperCase()} · ${analysisBefore.bytes >= 1024 * 1024 ? (analysisBefore.bytes / (1024 * 1024)).toFixed(2) + ' MB' : (analysisBefore.bytes / 1024).toFixed(1) + ' KB'}) · ${analysisBefore.sections?.length || 0} blocos, ${analysisBefore.functions.length} função(ões), ${analysisBefore.variables.length} variável(is).`,
       status: 'done',
     });
+
+    const isExplainAsk =
+      /\b(explica|explicar|explique|resume|resumir|mapa\s+do\s+arquivo|estrutura|o\s+que\s+faz|o\s+que\s+esse\s+codigo|como\s+funciona\s+esse|o\s+que\s+tem\s+nessa\s+linha|linhas?\s+\d+)\b/.test(
+        norm
+      ) &&
+      !/\b(corrige|corrigir|arruma|muda|troca|altera|coloca|bota|adiciona|remove|tira|ilimitad)\b/.test(norm);
+
+    if (isExplainAsk) {
+      const explanation = explainCode(code, prompt, filename, analysisBefore);
+      steps.push(
+        { step: 2, title: 'Indexação estrutural e mídia/SVG', detail: `${analysisBefore.sections?.length || 0} seções mapeadas · ${analysisBefore.media?.imgTotal || 0} imagem(ns), ${analysisBefore.media?.svgCount || 0} SVG(s), ${analysisBefore.media?.base64Count || 0} Base64.`, status: 'done' },
+        { step: 3, title: 'Detecção de padrões HTML5/CSS/JS', detail: `${(analysisBefore.modernFeatures?.length || 0) + (analysisBefore.jsApis?.length || 0)} recurso(s)/API(s) modernos identificados.`, status: 'done' }
+      );
+      return {
+        ok: true,
+        engine: 'forja-dev-ia-offline-v2',
+        action: 'review',
+        reply: explanation,
+        summary: analysisBefore.summary,
+        filename,
+        language: analysisBefore.language,
+        steps,
+        code,
+        analysis: analysisBefore,
+        diff: { added: 0, removed: 0, changed: false, rows: [] },
+        changes: [],
+        suggestions: [
+          'Explica as imagens e SVGs desse arquivo',
+          'Revisa esse código e mostra os avisos',
+          'Nas imagens adiciona loading lazy',
+          'Corrige todos os avisos e melhora o código',
+        ],
+        elapsedMs: Math.max(1, Date.now() - t0),
+      };
+    }
 
     const isPureReview =
       requestedAction === 'review' ||

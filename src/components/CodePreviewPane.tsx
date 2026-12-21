@@ -337,20 +337,182 @@ export function CodePreviewPane({
                 <p className="mt-1 text-lg font-bold text-slate-900 dark:text-neutral-100 tabular-nums">
                   Nota {liveReview.score}/100
                 </p>
-                <p className="text-xs text-slate-500 dark:text-neutral-400">
-                  {liveReview.lines} linhas · {(liveReview.bytes / 1024).toFixed(1)} KB · {liveReview.functions.length} função(ões)
+                <p className="text-xs text-slate-500 dark:text-neutral-400 tabular-nums">
+                  {liveReview.lines.toLocaleString('pt-BR')} linhas ·{' '}
+                  {liveReview.bytes >= 1_048_576
+                    ? `${(liveReview.bytes / 1_048_576).toFixed(2)} MB`
+                    : `${(liveReview.bytes / 1024).toFixed(1)} KB`}{' '}
+                  · {liveReview.functions.length} função(ões)
                 </p>
               </div>
-              {liveReview.issues.length > 0 && onQuickPrompt && (
-                <button
-                  type="button"
-                  onClick={() => onQuickPrompt('corrige todos os avisos e melhora o código')}
-                  className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
-                >
-                  Corrigir avisos automaticamente
-                </button>
+              {onQuickPrompt && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onQuickPrompt('explica meu HTML completo e cada seção')}
+                    className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                  >
+                    Explicar HTML completo
+                  </button>
+                  {liveReview.issues.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickPrompt('corrige todos os avisos e melhora o código')}
+                      className="rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-500"
+                    >
+                      Corrigir avisos automaticamente
+                    </button>
+                  )}
+                </div>
               )}
             </div>
+
+            {liveReview.media &&
+              (liveReview.media.imgTotal > 0 ||
+                liveReview.media.svgCount > 0 ||
+                liveReview.media.base64Count > 0 ||
+                liveReview.media.canvasCount > 0 ||
+                liveReview.media.videoCount > 0 ||
+                liveReview.media.audioCount > 0) && (
+                <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+                  <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-neutral-400">
+                      Imagens, SVG &amp; Base64
+                    </h3>
+                    {onQuickPrompt && (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onQuickPrompt('explica as imagens e SVGs desse arquivo')}
+                          className="rounded-md border border-slate-200 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800"
+                        >
+                          Explicar imagens e SVGs
+                        </button>
+                        {liveReview.media.imgTotal > liveReview.media.imgLazy && (
+                          <button
+                            type="button"
+                            onClick={() => onQuickPrompt('nas imagens adiciona loading lazy')}
+                            className="rounded-md bg-blue-600 px-2 py-1 text-[11px] font-semibold text-white hover:bg-blue-500"
+                          >
+                            Otimizar (lazy)
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-4">
+                    <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-neutral-800/70">
+                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">Imagens</p>
+                      <p className="font-semibold text-slate-900 dark:text-neutral-100 tabular-nums">
+                        {liveReview.media.imgTotal}
+                        {liveReview.media.imgMissingAlt > 0
+                          ? ` (${liveReview.media.imgMissingAlt} sem alt)`
+                          : ''}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-neutral-800/70">
+                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">Base64 embutido</p>
+                      <p className="font-semibold text-slate-900 dark:text-neutral-100 tabular-nums">
+                        {liveReview.media.base64Count} ·{' '}
+                        {liveReview.media.base64Bytes >= 1_048_576
+                          ? `${(liveReview.media.base64Bytes / 1_048_576).toFixed(2)} MB`
+                          : `${(liveReview.media.base64Bytes / 1024).toFixed(1)} KB`}{' '}
+                        ({liveReview.media.base64SharePct}%)
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-neutral-800/70">
+                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">SVGs</p>
+                      <p className="font-semibold text-slate-900 dark:text-neutral-100 tabular-nums">
+                        {liveReview.media.svgCount} ({liveReview.media.svgPaths + liveReview.media.svgCircles + liveReview.media.svgRects} formas)
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-slate-50 px-3 py-2 dark:bg-neutral-800/70">
+                      <p className="text-[11px] text-slate-500 dark:text-neutral-400">Mídia / Canvas</p>
+                      <p className="font-semibold text-slate-900 dark:text-neutral-100 tabular-nums">
+                        {liveReview.media.canvasCount} canvas · {liveReview.media.videoCount} vídeo · {liveReview.media.audioCount} áudio
+                      </p>
+                    </div>
+                  </div>
+                  {Object.keys(liveReview.media.imageFormats).length > 0 && (
+                    <p className="mt-2 text-[11px] text-slate-500 dark:text-neutral-400">
+                      Formatos:{' '}
+                      {Object.entries(liveReview.media.imageFormats)
+                        .map(([fmt, count]) => `${fmt.toUpperCase()} (${count})`)
+                        .join(' · ')}
+                    </p>
+                  )}
+                </div>
+              )}
+
+            {((liveReview.modernFeatures && liveReview.modernFeatures.length > 0) ||
+              (liveReview.jsApis && liveReview.jsApis.length > 0)) && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+                <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-neutral-400">
+                  Recursos HTML5 / CSS / JS detectados
+                </h3>
+                <div className="flex flex-wrap gap-1.5">
+                  {(liveReview.modernFeatures || []).map((feat) => (
+                    <span
+                      key={`f-${feat}`}
+                      className="rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300"
+                    >
+                      {feat}
+                    </span>
+                  ))}
+                  {(liveReview.jsApis || []).map((api) => (
+                    <span
+                      key={`a-${api}`}
+                      className="rounded-md bg-sky-50 px-2 py-0.5 font-mono text-[11px] font-medium text-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+                    >
+                      {api}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {liveReview.sections && liveReview.sections.length > 0 && (
+              <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">
+                <h3 className="mb-2.5 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-neutral-400">
+                  Mapa estrutural ({liveReview.sections.length} seções)
+                </h3>
+                <div className="space-y-1.5">
+                  {liveReview.sections.slice(0, 18).map((sec, idx) => (
+                    <div
+                      key={`${sec.tag}-${sec.startLine}-${idx}`}
+                      className="flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-3 py-1.5 text-xs dark:bg-neutral-800/70"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium text-slate-800 dark:text-neutral-100">
+                          <span className="font-mono text-slate-500 dark:text-neutral-400">
+                            &lt;{sec.tag}&gt;
+                          </span>{' '}
+                          {sec.label}
+                        </p>
+                        <p className="text-[11px] text-slate-500 dark:text-neutral-400 tabular-nums">
+                          L{sec.startLine}–L{sec.endLine} ·{' '}
+                          {sec.bytes >= 1_048_576
+                            ? `${(sec.bytes / 1_048_576).toFixed(2)} MB`
+                            : `${(sec.bytes / 1024).toFixed(1)} KB`}
+                          {sec.meaning ? ` · ${sec.meaning}` : ''}
+                        </p>
+                      </div>
+                      {onQuickPrompt && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onQuickPrompt(`explica da linha ${sec.startLine} a ${sec.endLine}`)
+                          }
+                          className="shrink-0 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200 dark:hover:bg-neutral-700"
+                        >
+                          Explicar
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {liveReview.variables.length > 0 && (
               <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-neutral-800 dark:bg-neutral-900">

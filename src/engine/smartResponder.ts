@@ -162,8 +162,14 @@ export function buildIntelligentFallback(
     }
   }
 
+  const activeHaystack = activePlan
+    ? `${activePlan.blueprintId} ${activePlan.customTitle}`.replace(/_/g, ' ')
+    : '';
   const isGameActive = Boolean(
-    activePlan && /\b(dino|snake|cobrinha|flappy|pong|breakout|space|2048|velha|forca|memoria|campo)\b/i.test(activePlan.blueprintId + ' ' + activePlan.customTitle)
+    activePlan &&
+      /\b(dino|snake|cobrinha|flappy|pong|breakout|space|invaders|2048|hangman|forca|mines|minesweeper|campo|memory|memoria|tictactoe|tic\s*tac\s*toe|velha|rps|jokenpo|tiro|nave|shooter)\b/i.test(
+        activeHaystack
+      )
   );
 
   const wordListText = keyWords.length
@@ -186,18 +192,32 @@ export function buildIntelligentFallback(
     };
   }
 
+  const isShooterActive = Boolean(
+    activePlan && /\b(space\s*invaders|defesa\s+espacial|tiro|shooter)\b/i.test(activeHaystack)
+  );
+
   // Se existe um JOGO aberto — responde focado em modificar aquele jogo!
   if (isGameActive && activePlan) {
-    const reply = pickFreshReply(
-      [
-        `${namePrefix}entendi as palavras ${wordListText}${correctionsNote}${graphNote}, mas ainda não tenho certeza de *como* você quer alterar **"${activePlan.customTitle}"**. Quer adicionar um objetivo (ex.: **final de chegada**), mexer na **dificuldade/velocidade**, colocar **vidas/escudo**, **botão de pausa** ou efeitos como **chuva/neve/estrelas**?${memoryContextLine}`,
-        `${namePrefix}li ${wordListText}${correctionsNote}${graphNote} pensando no jogo **"${activePlan.customTitle}"**. Pra eu alterar exatamente o que você imaginou (sem inventar errado): qual comportamento isso deve ter — pontuação, obstáculo, visual ou vitória?${memoryContextLine}`,
-      ],
-      recentReplies
-    );
+    const reply = isShooterActive
+      ? pickFreshReply(
+          [
+            `${namePrefix}entendi as palavras ${wordListText}${correctionsNote}${graphNote}, mas não vou trocar nem apagar **"${activePlan.customTitle}"**! Me diz como quer ajustar seu jogo de tiro: **cor do tiro/fundo**, **tiro duplo/triplo**, **tiro rápido/auto-tiro**, **mais inimigos**, **chefe (boss)**, **vidas/escudo** ou **velocidade**?${memoryContextLine}`,
+            `${namePrefix}li ${wordListText}${correctionsNote}${graphNote} mantendo **"${activePlan.customTitle}"** intacto. Pra eu mexer direto no código do jogo sem fazer algo nada a ver: o que exatamente deve mudar (cor, arma, inimigos, boss, velocidade ou vidas)?${memoryContextLine}`,
+          ],
+          recentReplies
+        )
+      : pickFreshReply(
+          [
+            `${namePrefix}entendi as palavras ${wordListText}${correctionsNote}${graphNote}, mas não vou apagar **"${activePlan.customTitle}"**! Quer alterar **cor/fundo**, adicionar **final de chegada**, mexer na **dificuldade/velocidade**, colocar **vidas/escudo**, **botão de pausa** ou efeitos como **chuva/neve/estrelas**?${memoryContextLine}`,
+            `${namePrefix}li ${wordListText}${correctionsNote}${graphNote} pensando no jogo **"${activePlan.customTitle}"**. Pra eu alterar exatamente o que você imaginou (sem inventar errado): qual comportamento isso deve ter — pontuação, obstáculo, visual ou vitória?${memoryContextLine}`,
+          ],
+          recentReplies
+        );
     return {
       reply,
-      quickReplies: ['Coloca final de chegada', 'Coloca 3 vidas', 'Coloca chuva no jogo', 'Adiciona botão de pausa'],
+      quickReplies: isShooterActive
+        ? ['Tiro vermelho', 'Tiro duplo', 'Coloca chefe (boss)', 'Mais rápido']
+        : ['Coloca final de chegada', 'Coloca 3 vidas', 'Coloca chuva no jogo', 'Adiciona botão de pausa'],
       thinkingSteps: [
         { step: 1, title: 'Análise contextual (jogo ativo)', detail: `Palavras-chave: ${wordListText}. Neural: ${nnTopLabel || 'n/a'} (${(nnProb * 100).toFixed(1)}%). ${elapsed} ms.` },
       ],

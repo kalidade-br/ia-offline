@@ -53,9 +53,429 @@ function makeSteps(action: string, detail: string, plan: GenerationPlan, t0: num
 }
 
 function isGamePlan(plan: GenerationPlan): boolean {
-  return /\b(dino|snake|cobrinha|flappy|pong|breakout|space|2048|hangman|forca|mines|campo|memory|memoria|tictactoe|velha|rps|jokenpo)\b/i.test(
-    plan.blueprintId + ' ' + plan.customTitle
+  const haystack = `${plan.blueprintId} ${plan.customTitle}`.replace(/_/g, ' ');
+  return /\b(dino|snake|cobrinha|flappy|pong|breakout|space|invaders|2048|hangman|forca|mines|minesweeper|campo|memory|memoria|tictactoe|tic\s*tac\s*toe|velha|rps|jokenpo|tiro|nave|shooter)\b/i.test(
+    haystack
   );
+}
+
+function isShooterPlan(plan: GenerationPlan, files: GeneratedFiles): boolean {
+  return (
+    plan.blueprintId === 'space_invaders' ||
+    /\b(defesa\s+espacial|space\s*invaders|tiro|shooter)\b/i.test(plan.customTitle) ||
+    (files.scriptJs.includes('ebullets') && files.scriptJs.includes('aliens'))
+  );
+}
+
+const CANVAS_COLOR_MAP: Record<string, { label: string; main: string; light: string; darkBg: string; accent: string }> = {
+  vermelho: { label: 'vermelho', main: '#ef4444', light: '#f87171', darkBg: '#1c0508', accent: '#fb7185' },
+  vermelha: { label: 'vermelho', main: '#ef4444', light: '#f87171', darkBg: '#1c0508', accent: '#fb7185' },
+  azul: { label: 'azul', main: '#3b82f6', light: '#60a5fa', darkBg: '#061229', accent: '#38bdf8' },
+  verde: { label: 'verde', main: '#10b981', light: '#34d399', darkBg: '#031d14', accent: '#22c55e' },
+  amarelo: { label: 'amarelo', main: '#eab308', light: '#facc15', darkBg: '#1f1803', accent: '#f59e0b' },
+  amarela: { label: 'amarelo', main: '#eab308', light: '#facc15', darkBg: '#1f1803', accent: '#f59e0b' },
+  roxo: { label: 'roxo', main: '#a855f7', light: '#c084fc', darkBg: '#140826', accent: '#d946ef' },
+  roxa: { label: 'roxo', main: '#a855f7', light: '#c084fc', darkBg: '#140826', accent: '#d946ef' },
+  violeta: { label: 'violeta', main: '#8b5cf6', light: '#a78bfa', darkBg: '#120829', accent: '#c084fc' },
+  rosa: { label: 'rosa', main: '#ec4899', light: '#f472b6', darkBg: '#220618', accent: '#fb7185' },
+  laranja: { label: 'laranja', main: '#f97316', light: '#fb923c', darkBg: '#210e04', accent: '#facc15' },
+  ciano: { label: 'ciano', main: '#06b6d4', light: '#22d3ee', darkBg: '#031c24', accent: '#38bdf8' },
+  branco: { label: 'branco', main: '#f8fafc', light: '#ffffff', darkBg: '#e2e8f0', accent: '#94a3b8' },
+  branca: { label: 'branco', main: '#f8fafc', light: '#ffffff', darkBg: '#e2e8f0', accent: '#94a3b8' },
+  preto: { label: 'preto', main: '#18181b', light: '#3f3f46', darkBg: '#020205', accent: '#52525b' },
+  preta: { label: 'preto', main: '#18181b', light: '#3f3f46', darkBg: '#020205', accent: '#52525b' },
+  cinza: { label: 'cinza', main: '#64748b', light: '#94a3b8', darkBg: '#18181b', accent: '#475569' },
+  dourado: { label: 'dourado', main: '#eab308', light: '#fde047', darkBg: '#1c1503', accent: '#f59e0b' },
+  dourada: { label: 'dourado', main: '#eab308', light: '#fde047', darkBg: '#1c1503', accent: '#f59e0b' },
+  neon: { label: 'neon', main: '#00f5d4', light: '#72efdd', darkBg: '#050510', accent: '#f72585' },
+};
+
+function findRequestedColor(raw: string, norm: string) {
+  const hex = raw.match(/#[0-9a-fA-F]{6}\b/);
+  if (hex) {
+    return { label: hex[0], main: hex[0], light: hex[0], darkBg: hex[0], accent: hex[0] };
+  }
+  const key = Object.keys(CANVAS_COLOR_MAP).find((c) => new RegExp(`\\b${c}\\b`).test(norm));
+  return key ? CANVAS_COLOR_MAP[key] : null;
+}
+
+function replaceCssVarLocal(css: string, name: string, value: string): string {
+  const rx = new RegExp(`(--${name}\\s*:\\s*)([^;}\\n]+)`, 'i');
+  return rx.test(css) ? css.replace(rx, `$1${value}`) : css;
+}
+
+// ---------- GAME COLOR PATCHER (CANVAS + CSS REAL!) ----------
+function tryPatchGameColors(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  const col = findRequestedColor(raw, norm);
+  if (!col) return null;
+
+  const isGame = isGamePlan(plan);
+  if (!isGame) return null;
+
+  // Evita roubar comandos que só mencionam cor como parte de outra seção (ex.: "adiciona carta rosa")
+  if (/\b(carta|linha\s+do\s+tempo|galeria|fotos?|quiz|motivos)\b/.test(norm)) return null;
+
+  const wantsColorChange =
+    /\b(cor|cores|pinta|pintar|colorir|colore|fundo|tela|cenario|tiro|tiros|laser|bala|balas|projetil|nave|player|personagem|inimigo|alien|cobra|passaro|dino|bola|raquete|bloco|blocos|tudo|inteiro|jogo|tema|deixa|deixar|faz|faze|faca|fazer|bota|coloca|poe|muda|troca|altera|fica|ficar|quero)\b/.test(
+      norm
+    );
+  if (!wantsColorChange) return null;
+
+  const isShooter = isShooterPlan(plan, files);
+  const targetBullet = /\b(tiro|tiros|laser|lasers|bala|balas|disparo|disparos|projetil|raio)\b/.test(norm);
+  const targetEnemyBullet = targetBullet && /\b(inimigo|inimigos|alien|aliens)\b/.test(norm);
+  const targetBg = /\b(fundo|tela|cenario|espaco|ceu|background)\b/.test(norm);
+  const targetThemeOnly = /\b(tema|botao|botoes|borda|interface|hud|tudo|inteiro|jogo|cor\s+vermelh|faz\s+cor|muda\s+a?\s*cor|troca\s+a?\s*cor|deixa\s+cor|deixa\s+|quero\s+)\b/.test(norm);
+
+  let nextFiles: GeneratedFiles = { ...files };
+  const changes: string[] = [];
+
+  if (isShooter) {
+    // 1. Tiro do jogador
+    if (targetBullet && !targetEnemyBullet) {
+      nextFiles = applyJsToBoth(nextFiles, (js) =>
+        js.replace(/x\.fillStyle\s*=\s*['"][^'"]+['"]\s*;\s*bullets\.forEach/g, `x.fillStyle='${col.main}';bullets.forEach`)
+      );
+      changes.push(`tiro/laser do jogador → **${col.label}**`);
+    }
+    // 2. Tiro inimigo
+    else if (targetEnemyBullet) {
+      nextFiles = applyJsToBoth(nextFiles, (js) =>
+        js.replace(/x\.fillStyle\s*=\s*['"][^'"]+['"]\s*;\s*ebullets\.forEach/g, `x.fillStyle='${col.main}';ebullets.forEach`)
+      );
+      changes.push(`tiro dos inimigos → **${col.label}**`);
+    }
+    // 3. Fundo do jogo
+    else if (targetBg) {
+      const bgHex = /\b(branco|branca)\b/.test(norm) ? '#f8fafc' : /\b(preto|preta)\b/.test(norm) ? '#020617' : col.darkBg;
+      nextFiles = applyJsToBoth(nextFiles, (js) =>
+        js.replace(/x\.fillStyle\s*=\s*['"][^'"]+['"]\s*;\s*x\.fillRect\(0\s*,\s*0\s*,\s*c\.width\s*,\s*c\.height\)/g, `x.fillStyle='${bgHex}';x.fillRect(0,0,c.width,c.height)`)
+      );
+      nextFiles = applyCssToBoth(nextFiles, `canvas { background: ${bgHex} !important; }`);
+      changes.push(`fundo do jogo → **${col.label}**`);
+    }
+    // 4. Cor geral do jogo ("faz cor vermelha", "deixa vermelho", "muda a cor para azul")
+    else if (targetThemeOnly || !targetBullet) {
+      nextFiles = applyJsToBoth(nextFiles, (js) =>
+        js
+          .replace(/x\.fillStyle\s*=\s*['"][^'"]+['"]\s*;\s*bullets\.forEach/g, `x.fillStyle='${col.main}';bullets.forEach`)
+          .replace(/x\.fillStyle\s*=\s*['"][^'"]+['"]\s*;\s*x\.fillRect\(0\s*,\s*0\s*,\s*c\.width\s*,\s*c\.height\)/g, `x.fillStyle='${col.darkBg}';x.fillRect(0,0,c.width,c.height)`)
+      );
+      changes.push(`lasers + fundo espacial + moldura → **${col.label}**`);
+    }
+  } else {
+    // Jogos canvas em geral: altera fundo do canvas se pedido + CSS primário/borda
+    if (targetBg) {
+      const bgHex = /\b(branco|branca)\b/.test(norm) ? '#f8fafc' : /\b(preto|preta)\b/.test(norm) ? '#020617' : col.darkBg;
+      nextFiles = applyCssToBoth(nextFiles, `canvas { background: ${bgHex} !important; }`);
+      nextFiles = applyJsToBoth(nextFiles, (js) =>
+        js.replace(
+          /(ctx|x)\.fillStyle\s*=\s*['"][^'"]+['"]\s*;\s*\1\.fillRect\(\s*0\s*,\s*0\s*,\s*([^)]+)\)/g,
+          `$1.fillStyle='${bgHex}';$1.fillRect(0,0,$2)`
+        )
+      );
+      changes.push(`fundo do canvas → **${col.label}**`);
+    } else {
+      changes.push(`destaque/tema do jogo → **${col.label}**`);
+    }
+  }
+
+  // Sincroniza também as variáveis CSS e botão principal + borda do canvas!
+  const patchCss = (css: string) => {
+    let out = replaceCssVarLocal(css, 'primary', col.main);
+    out = replaceCssVarLocal(out, 'accent', col.accent);
+    out += `\ncanvas { border: 2px solid ${col.main} !important; box-shadow: 0 0 22px ${col.main}33 !important; }\n.btn, button { background: ${col.main} !important; color: #fff !important; }\n`;
+    return out;
+  };
+  nextFiles = {
+    ...nextFiles,
+    styleCss: patchCss(nextFiles.styleCss),
+    singleHtml: nextFiles.singleHtml.replace(/<style>([\s\S]*?)<\/style>/i, (_, inner: string) => `<style>\n${patchCss(inner)}\n  </style>`),
+  };
+
+  const steps = makeSteps(`Cor alterada para ${col.label}`, `Atualizado diretamente no jogo "${plan.customTitle}": ${changes.join(', ')}.`, plan, t0);
+  return {
+    reply: `Pronto! Mudei a cor em **"${plan.customTitle}"** sem apagar nem trocar seu jogo: ${changes.join(', ')}.\n\nSe quiser mudar só o tiro, só o fundo ou alguma mecânica (ex.: *"tiro duplo"*, *"mais rápido"*, *"coloca chefe"*), é só pedir!`,
+    files: nextFiles,
+    plan: {
+      ...plan,
+      theme: { ...plan.theme, primary: col.main, accent: col.accent },
+      thinkingSteps: steps,
+    },
+    thinkingSteps: steps,
+    quickReplies: isShooter
+      ? ['Tiro duplo', 'Tiro rápido (metralhadora)', 'Coloca chefe (boss)', 'Desfaz']
+      : ['Mais rápido', 'Coloca final de chegada', 'Desfaz'],
+  };
+}
+
+// ---------- GAME PATCHER ESPECIALIZADO PARA JOGO DE TIRO (SPACE INVADERS) ----------
+function tryPatchSpaceInvaders(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  if (!isShooterPlan(plan, files)) return null;
+
+  // A) Tiro triplo / espalhado / shotgun
+  if (/\b(tiro\s+triplo|3\s+tiros|tres\s+tiros|espalhado|shotgun|leque)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) => {
+      let out = js.replace(
+        /bullets\.push\([^)]+\)(?:,bullets\.push\([^)]+\))*\s*;?/g,
+        `bullets.push({x:px+20,y:370,vx:0},{x:px+10,y:374,vx:-1.8},{x:px+30,y:374,vx:1.8});`
+      );
+      if (!out.includes('b.vx')) {
+        out = out.replace(/bullets\.forEach\(b=>b\.y-=([\d.]+)\);/, `bullets.forEach(b=>{b.y-=$1;b.x+=(b.vx||0);});`);
+      }
+      return out;
+    });
+    const steps = makeSteps('Tiro triplo ativado', 'Cada disparo agora lança 3 lasers em leque (centro + esquerda + direita).', plan, t0);
+    return {
+      reply: `Ativei **tiro triplo em leque** na sua nave em **"${plan.customTitle}"**! Cada disparo solta 3 lasers ao mesmo tempo.`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Tiro rápido (metralhadora)', 'Coloca chefe (boss)', 'Tiro vermelho'],
+    };
+  }
+
+  // B) Tiro duplo
+  if (/\b(tiro\s+duplo|2\s+tiros|dois\s+tiros|laser\s+duplo)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js.replace(
+        /bullets\.push\([^)]+\)(?:,bullets\.push\([^)]+\))*\s*;?/g,
+        `bullets.push({x:px+8,y:370,vx:0},{x:px+32,y:370,vx:0});`
+      )
+    );
+    const steps = makeSteps('Tiro duplo ativado', 'Cada disparo agora lança 2 lasers paralelos.', plan, t0);
+    return {
+      reply: `Ativei **tiro duplo** na sua nave em **"${plan.customTitle}"**!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Tiro triplo', 'Tiro rápido (metralhadora)', 'Coloca chefe (boss)'],
+    };
+  }
+
+  // C) Mais tiros / tiro rápido / metralhadora / rajada
+  if (/\b(mais\s+tiros?|tiro\s+(?:mais\s+)?rapido|metralhadora|rajada|atira(?:r)?\s+(?:mais\s+)?rapido|cadencia)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js
+        .replace(/cd\s*=\s*\d+/g, 'cd=4')
+        .replace(/b\.y\s*-=\s*[\d.]+/g, 'b.y-=13')
+    );
+    const steps = makeSteps('Cadência de tiro aumentada', 'Cooldown reduzido para 4 frames e velocidade do laser aumentada para 13 px/frame.', plan, t0);
+    return {
+      reply: `Aumentei a cadência em **"${plan.customTitle}"**! Agora sua nave atira muito mais rápido (modo **metralhadora**)!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Tiro duplo', 'Auto tiro (atirar sozinho)', 'Mais inimigos'],
+    };
+  }
+
+  // D) Auto-tiro / atirar sozinho
+  if (/\b(auto\s*tiro|tiro\s+automatico|atir(?:a|ar)\s+sozinh[ao]|sem\s+apertar\s+espaco)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js.replace(/if\(keys\.Space&&cd===0\)/, 'if(cd===0)')
+    );
+    const steps = makeSteps('Auto-tiro ativado', 'Disparo contínuo automático enquanto o jogo roda.', plan, t0);
+    return {
+      reply: `Ativei o **auto-tiro** em **"${plan.customTitle}"**! Agora é só mover a nave que ela atira sozinha.`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // E) Laser grande / grosso / raio
+  if (/\b(tiro\s+(?:grande|maior|grosso|gigante)|laser\s+(?:grande|grosso|gigante)|raio)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js
+        .replace(/x\.fillRect\(b\.x-2,b\.y,4,12\)/g, 'x.fillRect(b.x-5,b.y,10,24)')
+        .replace(/b\.x>a\.x&&b\.x<a\.x\+a\.w/g, 'b.x+6>a.x&&b.x-6<a.x+a.w')
+    );
+    const steps = makeSteps('Laser reforçado', 'Espessura e hitbox do laser aumentadas (10×24 px).', plan, t0);
+    return {
+      reply: `Deixei os tiros bem **maiores e mais grossos** (com hitbox ampliada) em **"${plan.customTitle}"**!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // F) Mais/menos inimigos ou quantidade específica (ex.: "coloca 50 inimigos")
+  const exactEnemyMatch = norm.match(/\b(\d{1,2})\s+(?:inimigos|aliens?|naves?|alvos?|bichos?)\b/);
+  if (
+    exactEnemyMatch ||
+    /\b(mais\s+(?:inimigos|aliens?|naves?|alvos?|bichos?)|menos\s+(?:inimigos|aliens?|naves?|alvos?))\b/.test(norm)
+  ) {
+    let rows: number;
+    let cols: number;
+    if (exactEnemyMatch) {
+      const requested = Math.max(4, Math.min(60, Number(exactEnemyMatch[1])));
+      cols = Math.min(12, Math.max(4, Math.ceil(Math.sqrt(requested * 2))));
+      rows = Math.max(1, Math.min(6, Math.ceil(requested / cols)));
+    } else {
+      const more = /\bmais\b/.test(norm);
+      rows = more ? 5 : 3;
+      cols = more ? 10 : 6;
+    }
+    const total = rows * cols;
+    const xStep = Math.max(38, Math.floor((600 - 80) / cols));
+    const xStart = Math.max(24, Math.floor((600 - cols * xStep) / 2));
+    const yStep = rows >= 5 ? 30 : 36;
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js.replace(
+        /for\(let r=0;r<\d+;r\+\+\)for\(let col=0;col<\d+;col\+\+\)aliens\.push\(\{x:\d+\+col\*\d+,y:\d+\+r\*\d+,w:34,h:24,alive:true\}\)/,
+        `for(let r=0;r<${rows};r++)for(let col=0;col<${cols};col++)aliens.push({x:${xStart}+col*${xStep},y:34+r*${yStep},w:34,h:24,alive:true})`
+      )
+    );
+    const steps = makeSteps('Onda atualizada', `Formação ajustada para ${rows}×${cols} (${total} inimigos).`, plan, t0);
+    return {
+      reply: `Atualizei a onda de **"${plan.customTitle}"** para **${total} inimigos** (${rows} linhas × ${cols} colunas)!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: total >= 32 ? ['Tiro duplo', 'Coloca chefe (boss)'] : ['Mais inimigos', 'Mais rápido'],
+    };
+  }
+
+  // G) Desativar tiro inimigo
+  if (/\b(sem\s+tiro\s+inimigo|inimigo(?:s)?\s+nao\s+atira(?:m)?|tira\s+(?:o\s+)?tiro\s+(?:dos?\s+)?(?:inimigo|alien)s?)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js.replace(/Math\.random\(\)<0\.015\+wave\*0\.004/g, 'false')
+    );
+    const steps = makeSteps('Tiro inimigo desativado', 'Inimigos não disparam mais contra o jogador.', plan, t0);
+    return {
+      reply: `Pronto! Os inimigos em **"${plan.customTitle}"** não atiram mais em você.`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // H) CHEFE / BOSS!
+  if (/\b(chefe|chefao|boss|nave\s+mae|mega\s+alien)\b/.test(norm)) {
+    const nextFiles = applyJsToBoth(files, (js) => {
+      if (js.includes('FORJA_BOSS')) return js;
+      let out = js.replace(
+        /let px=280,bullets=\[\],ebullets=\[\],aliens=\[\]/,
+        `let FORJA_BOSS={active:true,x:240,y:28,w:120,h:38,hp:20,maxHp:20,dir:2.2};\nlet px=280,bullets=[],ebullets=[],aliens=[]`
+      );
+      out = out.replace(
+        /wave=1,lives=3;scEl\.textContent=0;wvEl\.textContent=1;lvEl\.textContent=3;spawn\(\);/,
+        `wave=1,lives=3;FORJA_BOSS={active:true,x:240,y:28,w:120,h:38,hp:18+wave*6,maxHp:18+wave*6,dir:2.2};scEl.textContent=0;wvEl.textContent=1;lvEl.textContent=3;spawn();`
+      );
+      out = out.replace(
+        /const alive=aliens\.filter\(a=>a\.alive\);/,
+        `const alive=aliens.filter(a=>a.alive);
+  if(FORJA_BOSS.active){
+    FORJA_BOSS.x+=FORJA_BOSS.dir;
+    if(FORJA_BOSS.x<12||FORJA_BOSS.x+FORJA_BOSS.w>c.width-12)FORJA_BOSS.dir=-FORJA_BOSS.dir;
+    if(Math.random()<0.03)ebullets.push({x:FORJA_BOSS.x+FORJA_BOSS.w/2,y:FORJA_BOSS.y+FORJA_BOSS.h});
+    bullets.forEach(b=>{if(b.x>FORJA_BOSS.x&&b.x<FORJA_BOSS.x+FORJA_BOSS.w&&b.y>FORJA_BOSS.y&&b.y<FORJA_BOSS.y+FORJA_BOSS.h){b.y=-99;FORJA_BOSS.hp--;score+=10;scEl.textContent=score;if(FORJA_BOSS.hp<=0){FORJA_BOSS.active=false;score+=500;scEl.textContent=score;}}});
+  }`
+      );
+      out = out.replace(
+        /if\(aliens\.every\(a=>!a\.alive\)\)\{wave\+\+;wvEl\.textContent=wave;spawn\(\);\}/,
+        `if(aliens.every(a=>!a.alive)&&!FORJA_BOSS.active){wave++;wvEl.textContent=wave;FORJA_BOSS={active:true,x:240,y:28,w:120,h:38,hp:18+wave*6,maxHp:18+wave*6,dir:2.2+wave*0.3};spawn();}`
+      );
+      out = out.replace(
+        /if\(ship\.complete\)x\.drawImage\(ship,px,372,42,30\);/,
+        `if(FORJA_BOSS.active){x.fillStyle='#dc2626';x.fillRect(FORJA_BOSS.x,FORJA_BOSS.y,FORJA_BOSS.w,FORJA_BOSS.h);x.fillStyle='#fef08a';x.fillRect(FORJA_BOSS.x+16,FORJA_BOSS.y+12,18,12);x.fillRect(FORJA_BOSS.x+86,FORJA_BOSS.y+12,18,12);x.fillStyle='#1f2937';x.fillRect(FORJA_BOSS.x,FORJA_BOSS.y-10,FORJA_BOSS.w,6);x.fillStyle='#22c55e';x.fillRect(FORJA_BOSS.x,FORJA_BOSS.y-10,FORJA_BOSS.w*Math.max(0,FORJA_BOSS.hp/FORJA_BOSS.maxHp),6);}
+  if(ship.complete)x.drawImage(ship,px,372,42,30);`
+      );
+      return out;
+    });
+    const steps = makeSteps('Chefe (Boss) adicionado', 'Injetada nave-chefe com barra de vida, tiros próprios e bônus de +500 pontos ao derrotar.', plan, t0);
+    return {
+      reply: `Adicionei um **CHEFE (Boss)** real no topo da tela em **"${plan.customTitle}"**! Ele tem barra de vida, se move de um lado para o outro, atira contra você e dá **+500 pontos** quando derrotado!`,
+      files: nextFiles,
+      plan: {
+        ...plan,
+        includedModules: [...plan.includedModules.filter((m) => !m.includes('Boss')), 'Chefe (Boss)'],
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
+      quickReplies: ['Tiro duplo', 'Tiro rápido (metralhadora)', 'Coloca 5 vidas'],
+    };
+  }
+
+  // I) Vidas / escudo / invencível no jogo de tiro
+  if (/\b(vidas?|escudo|invencivel|imortal)\b/.test(norm)) {
+    const isImmortal = /\b(invencivel|imortal|vida\s+infinita|escudo)\b/.test(norm);
+    const lives = isImmortal ? 999 : extractNumber(raw, 5, 1, 99);
+    const nextFiles = applyJsToBoth(files, (js) => {
+      let out = js
+        .replace(/lives=\d+/g, `lives=${lives}`)
+        .replace(/lvEl\.textContent=\d+/g, `lvEl.textContent=${isImmortal ? "'∞'" : lives}`);
+      if (isImmortal) {
+        out = out.replace(/lives--;lvEl\.textContent=lives;if\(lives<=0\)reset\(\);/g, `lvEl.textContent='∞';`);
+      }
+      return out;
+    });
+    const steps = makeSteps('Vidas atualizadas', isImmortal ? 'Modo imortal/escudo ativado.' : `Vidas definidas para ${lives}.`, plan, t0);
+    return {
+      reply: isImmortal
+        ? `Ativei o **escudo / modo imortal** em **"${plan.customTitle}"**! Você não perde mais vidas.`
+        : `Atualizei suas vidas para **${lives}** em **"${plan.customTitle}"**!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // J) Velocidade da nave ou dificuldade geral do jogo de tiro
+  if (/\b(nave\s+mais\s+rapida|mover\s+mais\s+rapido|mais\s+rapido|acelera|dificil|modo\s+dificil|mais\s+devagar|lento|facil|modo\s+facil)\b/.test(norm)) {
+    const shipOnly = /\bnave\b|\bmover\b/.test(norm);
+    const harder = /\b(rapido|rapida|acelera|dificil)\b/.test(norm);
+    const nextFiles = applyJsToBoth(files, (js) => {
+      if (shipOnly) {
+        const sp = harder ? 9 : 3;
+        return js.replace(/px-=\d+;/g, `px-=${sp};`).replace(/px\+=\d+;/g, `px+=${sp};`);
+      }
+      const sp = harder ? 1.5 : 0.35;
+      const fire = harder ? 0.032 : 0.006;
+      const shipSp = harder ? 7 : 5;
+      return js
+        .replace(/speed=[\d.]+\+wave\*[\d.]+/g, `speed=${sp}+wave*0.3`)
+        .replace(/0\.015\+wave\*0\.004/g, `${fire}+wave*0.005`)
+        .replace(/px-=\d+;/g, `px-=${shipSp};`)
+        .replace(/px\+=\d+;/g, `px+=${shipSp};`);
+    });
+    const steps = makeSteps(
+      shipOnly ? 'Velocidade da nave ajustada' : 'Dificuldade ajustada',
+      shipOnly
+        ? `Velocidade lateral da nave alterada (${harder ? '9' : '3'} px/frame).`
+        : harder
+          ? 'Inimigos e disparos acelerados (modo difícil).'
+          : 'Inimigos e disparos desacelerados (modo fácil).',
+      plan,
+      t0
+    );
+    return {
+      reply: shipOnly
+        ? `Ajustei a velocidade da sua nave para ficar **${harder ? 'bem mais rápida' : 'mais calma'}** em **"${plan.customTitle}"**!`
+        : harder
+          ? `Acelerei **"${plan.customTitle}"** — inimigos mais rápidos e mais tiros (modo difícil)!`
+          : `Deixei **"${plan.customTitle}"** mais calmo e fácil de jogar!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: harder ? ['Deixa mais fácil', 'Tiro duplo'] : ['Deixa mais difícil', 'Coloca chefe (boss)'],
+    };
+  }
+
+  return null;
 }
 
 // ---------- GAME PATCHER: FINAL / LINHA DE CHEGADA ----------
@@ -660,6 +1080,14 @@ export function trySmartLivePatch(
   // 0) Remoção radical / seletiva ("somente texto", "sem fonte", "sem css", "sem nada", "sem cor", etc.)
   const stripResult = tryStripOrPlainPatch(norm, files, plan, t0);
   if (stripResult) return stripResult;
+
+  // 0b) Patch REAL de cores para jogos canvas ("faz cor vermelha", "deixa o tiro vermelho", "fundo azul", etc.)
+  const colorPatch = tryPatchGameColors(raw, norm, files, plan, t0);
+  if (colorPatch) return colorPatch;
+
+  // 0c) Patch REAL de mecânicas para jogo de tiro / Space Invaders ("tiro duplo", "mais tiros", "boss", "mais inimigos", etc.)
+  const shooterPatch = tryPatchSpaceInvaders(raw, norm, files, plan, t0);
+  if (shooterPatch) return shooterPatch;
 
   const isGame = isGamePlan(plan);
   const isDino = plan.blueprintId === 'dino_chrome' || /\bdino\b/i.test(plan.customTitle);

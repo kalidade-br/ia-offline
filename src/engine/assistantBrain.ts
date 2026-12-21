@@ -619,7 +619,7 @@ export function routeUserMessage(
       ));
 
   // 3b. Se há app/jogo aberto, tenta PATCH CIRÚRGICO INTELIGENTE PRIMEIRO!
-  //     (ex.: "coloque um final de chegada" no dino, "coloca 3 vidas", "adiciona carta de amor", "coloca chuva", etc.)
+  //     (ex.: "faz cor vermelha", "tiro duplo", "coloca chefe", "coloque um final de chegada" no dino, "coloca chuva", etc.)
   if (activeFiles && activePlan) {
     const smartPatch = trySmartLivePatch(rawTrimmed, norm, activeFiles, activePlan, t0);
     if (smartPatch) {
@@ -634,6 +634,47 @@ export function routeUserMessage(
       });
     }
   }
+
+  // 3b-2. Trava contra pedidos vagos de cor/adjetivo SEM app aberto (ex.: "faz cor vermelha", "faz algo azul")
+  //       NUNCA deixa gerar site lixo tipo "Cor Vermelha" ou "Algo Vermelho"!
+  const isBareColorOrAdjectiveBuild =
+    !activeFiles &&
+    /^(?:(?:faz|faze|faca|fazer|cria|crie|criar|gera|gerar|monta|montar|bota|coloca|deixa|quero|manda)\s+)?(?:um|uma|o|a|de|na|no|em|com)?\s*(?:cor|cores|algo|alguma\s+coisa|coisa|negocio|isso|tudo|fundo)?\s*(?:vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|pret[ao]|branc[ao]|cinza|dourad[ao]|neon|escur[ao]|clar[ao]|bonit[ao]|simples|basic[ao]|legal|top)(?:\s+(?:ai|ae|aqui|por\s+favor|pfv))?[.!?]*$/.test(
+      norm
+    );
+  if (isBareColorOrAdjectiveBuild) {
+    const colorWord =
+      norm.match(/\b(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|pret[ao]|branc[ao]|cinza|dourad[ao]|neon|escur[ao]|clar[ao])\b/)?.[1] ||
+      'essa cor';
+    return finalizeOutcome({
+      type: 'chat',
+      reply: `Entendi que você quer usar **${colorWord}**, mas ainda não tem nenhum app ou jogo aberto — e você não disse *o que* criar nessa cor. Me diz o que você quer fazer que já monto direitinho em **${colorWord}**!`,
+      quickReplies: [
+        `Faz um jogo de tiro ${colorWord}`,
+        `Faz jogo do dino ${colorWord}`,
+        `Hello World ${colorWord}`,
+        'Quero um site',
+      ],
+      thinkingSteps: withNn([
+        {
+          step: 1,
+          title: 'Trava contra geração vazia/sem alvo',
+          detail: `Pedido citou cor/estilo ("${colorWord}") sem especificar site, app ou jogo. Geração lixo bloqueada.`,
+        },
+      ]),
+    });
+  }
+
+  // Trava de proteção do projeto aberto: com um projeto aberto, SÓ substitui se o usuário pediu EXPLICITAMENTE
+  // um NOVO/OUTRO app, jogo ou site diferente (nunca por causa de "faz cor vermelha", "faz chefe", "faz ficar rápido"!).
+  const wantsDifferentProject =
+    !activeFiles ||
+    /\b(outro|outra|novo|nova|diferente|comeca(?:r)?\s+do\s+zero|zero|troca\s+(?:de\s+)?(?:jogo|site|app)|em\s+vez\s+disso)\b/.test(
+      norm
+    ) ||
+    /\b(?:faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar)\s+(?:um|uma|o|a)?\s*(?:jogo\s+(?:do|da|de)|site\s+(?:de|para|sobre)|hello\s*world|calculadora|painel\s+financeiro|tela\s+de\s+login|dino|snake|cobrinha|flappy|pong|breakout|campo\s+minado|2048|velha|forca|memoria|pomodoro|kanban|relogio|contador|cardapio|pizzaria|hamburgueria|barbearia|academia|cafeteria|pet\s*shop)\b/.test(
+      norm
+    );
 
   // 3c. BRIEFING INTERATIVO para pedidos pessoais/abertos ("site para namorada", "aniversário", "meu negócio", "quero um site")
   //     Não entrega template pronto: pergunta os detalhes primeiro e constrói sob medida!
@@ -668,7 +709,7 @@ export function routeUserMessage(
     });
   }
 
-  if (isExplicitBuild) {
+  if (isExplicitBuild && wantsDifferentProject) {
     // Enriquecimento automático com sinônimos de domínio e recursos (ex.: "burger" -> hamburgueria)
     const synHint = deep.synonyms
       .filter((s) => s.category === 'domain')
@@ -683,7 +724,7 @@ export function routeUserMessage(
 
   // 5. Tenta aplicar EDIÇÃO AO VIVO se houver um aplicativo/site aberto
   const hasEditVerb =
-    /\b(troca|trocar|troque|muda|mudar|mude|altera|alterar|altere|edita|editar|edite|substitui|substituir|substitua|deixa|deixar|deixe|bota|botar|coloca|colocar|poe|por|ponha|usa|usar|aplica|aplicar|volta|voltar|reseta|resetar|quero|transforma|transformar|passa|passar|define|definir|escolhe|escolher|joga|taca|mete|estiliza|customiza|personaliza|repinta|recolore|refaz|adiciona|adicionar|adicione|insere|inserir|remove|remover|tira|tirar|arranca|exclui|apaga|elimina|ativa|ativar|desativa|desativar|liga|ligar|desliga|desligar|muta|mutar|aumenta|aumentar|diminui|diminuir|arredonda|arredondar|separa|separar|junta|juntar|traduz|traduzir|corrige|corrigir|ajusta|ajustar|atualiza|atualizar|pinta|pintar)\b/.test(
+    /\b(troca|trocar|troque|muda|mudar|mude|altera|alterar|altere|edita|editar|edite|substitui|substituir|substitua|deixa|deixar|deixe|bota|botar|coloca|colocar|poe|por|ponha|usa|usar|aplica|aplicar|volta|voltar|reseta|resetar|quero|transforma|transformar|passa|passar|define|definir|escolhe|escolher|joga|taca|mete|estiliza|customiza|personaliza|repinta|recolore|refaz|adiciona|adicionar|adicione|insere|inserir|remove|remover|tira|tirar|arranca|exclui|apaga|elimina|ativa|ativar|desativa|desativar|liga|ligar|desliga|desligar|muta|mutar|aumenta|aumentar|diminui|diminuir|arredonda|arredondar|separa|separar|junta|juntar|traduz|traduzir|corrige|corrigir|ajusta|ajustar|atualiza|atualizar|pinta|pintar|faz|faze|faca|fazer|ficar|fica|colorir|colore|tornar|torna)\b/.test(
       norm
     );
   const nnSuggestsEdit =
@@ -848,18 +889,20 @@ export function routeUserMessage(
     });
   }
 
-  // 10. Fallback neural de alta confiança APENAS para nomes diretos de apps/domínios
+  // 10. Fallback neural de alta confiança APENAS quando NÃO há projeto aberto
+  //     (NUNCA destrói um jogo/site aberto por chute da rede neural!)
   const hasNonAppNoun =
-    /\b(conta|calculo|piada|sentido|diferenca|parte|ideia|favor|pergunta|duvida|pausa|silencio|barulho|fome|sono|frio|calor|sol|chuva|parte)\b/.test(
+    /\b(conta|calculo|piada|sentido|diferenca|parte|ideia|favor|pergunta|duvida|pausa|silencio|barulho|fome|sono|frio|calor|sol|chuva|cor|cores|vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|rosa|laranja|pret[ao]|branc[ao]|algo|coisa)\b/.test(
       norm
     );
   if (
+    !activeFiles &&
     !startsNegative &&
     !isQuestion &&
     !hasNonAppNoun &&
     nn &&
     (nn.top.label === 'BUILD_APP_EXPLICIT' || nn.top.label === 'BUILD_DOMAIN_SITE') &&
-    nn.top.probability >= 0.78
+    nn.top.probability >= 0.80
   ) {
     const synHint = deep.synonyms
       .filter((s) => s.category === 'domain')
@@ -1024,7 +1067,12 @@ function tryApplyLiveEdit(
   // D) Troca de tema ou paleta ("troca o tema para básico", "muda para escuro", "deixa verde", etc.)
   const isAddWidget = /\b(adiciona|adicionar|adicione|coloca|colocar|bota|botar|insere|inserir)\b/.test(norm) && /\b(botao|toggle|switch|icone)\b/.test(norm);
   const asksTheme = !isAddWidget && /\b(tema|modo\s+(escuro|claro|noturno|dark|light|basico|simples|padrao|minimalista|neutro|normal)|paleta|visual|sem\s+enfeite|sem\s+gradiente)\b/.test(norm);
-  const asksColor = !isAddWidget && (/\b(cor|cores|fundo|pintar)\b/.test(norm) || /\b(deixa|bota|coloca|poe|usa|aplica|muda\s+para|muda\s+pro|troca\s+para|troca\s+pro|volta\s+pro|volta\s+para)\s+(o\s+)?(tema\s+)?(basico|basica|simples|padrao|normal|neutro|minimalista|limpo|original|classico|sepia|pastel|retro|vintage|dourado|ouro|cafe|dracula|nord|azul|verde|vermelho|vermelha|roxo|roxa|rosa|laranja|amarelo|preto|escuro|claro|branco|cyber|neon|cinza|grafite|violeta)\b/.test(norm));
+  const asksColor =
+    !isAddWidget &&
+    (/\b(cor|cores|fundo|pintar|colorir|colore)\b/.test(norm) ||
+      /\b(deixa|bota|coloca|poe|usa|aplica|faz|faca|fazer|ficar|fica|muda\s+para|muda\s+pro|troca\s+para|troca\s+pro|volta\s+pro|volta\s+para)\s+(?:o\s+|a\s+)?(?:tema\s+|cor\s+)?(basico|basica|simples|padrao|normal|neutro|minimalista|limpo|original|classico|sepia|pastel|retro|vintage|dourado|ouro|cafe|dracula|nord|azul|verde|vermelho|vermelha|roxo|roxa|rosa|laranja|amarelo|amarela|preto|preta|escuro|claro|branco|branca|cyber|neon|cinza|grafite|violeta|ciano)\b/.test(
+        norm
+      ));
 
   if (asksTheme || asksColor) {
     let targetPalette: PalettePreset | null = null;
@@ -1049,7 +1097,7 @@ function tryApplyLiveEdit(
     else if (/\b(amarelo|amarela|ambar)\b/.test(norm)) targetPalette = PALETTE_PRESETS.find((p) => p.id === 'amber')!;
     else if (/\b(cinza|grafite)\b/.test(norm)) targetPalette = PALETTE_PRESETS.find((p) => p.id === 'slate')!;
 
-    // Cor primária hex ou nome específico ("muda a cor para vermelho")
+    // Cor primária hex ou nome específico ("muda a cor para vermelho", "faz cor azul", "deixa verde")
     const hexMatch = raw.match(/#[0-9a-fA-F]{6}\b/);
     const namedColor = Object.keys(COLOR_HEX_MAP).find((c) => new RegExp(`\\b${c}\\b`).test(norm));
 
@@ -1059,7 +1107,7 @@ function tryApplyLiveEdit(
       targetPalette = PALETTE_PRESETS[(currIdx + 1) % PALETTE_PRESETS.length];
     }
 
-    if (hexMatch || (namedColor && asksColor && !asksTheme && namedColor === 'vermelho')) {
+    if (hexMatch || (namedColor && asksColor && !asksTheme)) {
       const primary = hexMatch ? hexMatch[0] : COLOR_HEX_MAP[namedColor!].primary;
       const accent = hexMatch ? hexMatch[0] : COLOR_HEX_MAP[namedColor!].accent;
       const label = hexMatch ? hexMatch[0] : COLOR_HEX_MAP[namedColor!].name;
@@ -1071,7 +1119,7 @@ function tryApplyLiveEdit(
       const steps = mkSteps('Ajuste de cor principal', `Variáveis --primary (${primary}) e --accent (${accent}) atualizadas.`);
       return {
         type: 'edit',
-        reply: `Troquei a cor principal de "${plan.customTitle}" para ${label} (${primary}). Se quiser outro tom ou mudar para modo escuro, só pedir!`,
+        reply: `Troquei a cor principal de "${plan.customTitle}" para **${label}** (${primary}). Se quiser outro tom ou mudar para modo escuro, só pedir!`,
         files: nextFiles,
         plan: {
           ...plan,

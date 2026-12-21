@@ -511,8 +511,67 @@ async function main() {
     console.log(`Vocabulário + morfologia PT-BR importados (IME-USP): ${loadedVocab} palavras.`);
   }
 
-  // Treina e salva uma Rede Neural Profunda REAL (3 camadas: 4096 → 256 → 128 → 16, >1M parâmetros, Int8!)
-  console.log('Treinando rede neural profunda local (1,08M+ parâmetros)...');
+  // Vocabulário extra: gírias modernas, controles de jogos, posicionamento de tela, confirmações e tipografia
+  const extraEverydayWords = [
+    ['isso', 'CON', 'PRON'], ['sim', 'ADV', 'ADV'], ['nao', 'ADV', 'ADV'], ['pode', 'VERB', 'ACTION_CONFIRM'],
+    ['bora', 'INTJ', 'ACTION_CONFIRM'], ['manda', 'VERB', 'ACTION_CONFIRM'], ['fechou', 'INTJ', 'ACTION_CONFIRM'],
+    ['exato', 'ADJ', 'ADJ'], ['exatamente', 'ADV', 'ADV'], ['aham', 'INTJ', 'ACTION_CONFIRM'],
+    ['uhum', 'INTJ', 'ACTION_CONFIRM'], ['confirmo', 'VERB', 'ACTION_CONFIRM'], ['beleza', 'INTJ', 'CHAT'],
+    ['blz', 'INTJ', 'CHAT'], ['top', 'ADJ', 'ADJ'], ['show', 'INTJ', 'CHAT'],
+    ['movimentar', 'VERB', 'GAME_CTRL'], ['movimentacao', 'NOUN', 'GAME_CTRL'], ['movimento', 'NOUN', 'GAME_CTRL'],
+    ['mover', 'VERB', 'GAME_CTRL'], ['andar', 'VERB', 'GAME_CTRL'], ['mexer', 'VERB', 'GAME_CTRL'],
+    ['esquivar', 'VERB', 'GAME_CTRL'], ['atirar', 'VERB', 'GAME_CTRL'], ['disparar', 'VERB', 'GAME_CTRL'],
+    ['pular', 'VERB', 'GAME_CTRL'], ['saltar', 'VERB', 'GAME_CTRL'], ['abaixar', 'VERB', 'GAME_CTRL'],
+    ['voar', 'VERB', 'GAME_CTRL'], ['controlar', 'VERB', 'GAME_CTRL'], ['controle', 'NOUN', 'GAME_CTRL'],
+    ['controles', 'NOUN', 'GAME_CTRL'], ['direcional', 'NOUN', 'GAME_CTRL'], ['direcionais', 'NOUN', 'GAME_CTRL'],
+    ['dpad', 'NOUN', 'GAME_CTRL'], ['joystick', 'NOUN', 'GAME_CTRL'], ['analogico', 'NOUN', 'GAME_CTRL'],
+    ['touch', 'ADJ', 'GAME_CTRL'], ['mobile', 'ADJ', 'GAME_CTRL'], ['celular', 'NOUN', 'GAME_CTRL'],
+    ['wasd', 'NOUN', 'GAME_CTRL'], ['setas', 'NOUN', 'GAME_CTRL'], ['seta', 'NOUN', 'GAME_CTRL'],
+    ['tecla', 'NOUN', 'GAME_CTRL'], ['teclas', 'NOUN', 'GAME_CTRL'], ['espaco', 'NOUN', 'GAME_CTRL'],
+    ['boss', 'NOUN', 'GAME_BOSS'], ['chefao', 'NOUN', 'GAME_BOSS'], ['metralhadora', 'NOUN', 'GAME_WEAPON'],
+    ['shotgun', 'NOUN', 'GAME_WEAPON'], ['respawn', 'NOUN', 'GAME_CTRL'], ['hitbox', 'NOUN', 'GAME_CTRL'],
+    ['fps', 'NOUN', 'GAME_CTRL'], ['hud', 'NOUN', 'GAME_CTRL'], ['gameover', 'NOUN', 'GAME_CTRL'],
+    ['canto', 'NOUN', 'UI_POS'], ['inferior', 'ADJ', 'UI_POS'], ['superior', 'ADJ', 'UI_POS'],
+    ['embaixo', 'ADV', 'UI_POS'], ['abaixo', 'ADV', 'UI_POS'], ['cima', 'ADV', 'UI_POS'],
+    ['acima', 'ADV', 'UI_POS'], ['topo', 'NOUN', 'UI_POS'], ['rodape', 'NOUN', 'UI_POS'],
+    ['esquerda', 'NOUN', 'UI_POS'], ['direita', 'NOUN', 'UI_POS'], ['lateral', 'NOUN', 'UI_POS'],
+    ['laterais', 'NOUN', 'UI_POS'], ['centro', 'NOUN', 'UI_POS'], ['centralizar', 'VERB', 'UI_STYLE'],
+    ['centralizado', 'ADJ', 'UI_STYLE'], ['alinhar', 'VERB', 'UI_STYLE'], ['alinhamento', 'NOUN', 'UI_STYLE'],
+    ['negrito', 'NOUN', 'UI_STYLE'], ['bold', 'ADJ', 'UI_STYLE'], ['italico', 'NOUN', 'UI_STYLE'],
+    ['sublinhado', 'ADJ', 'UI_STYLE'], ['maiuscula', 'NOUN', 'UI_STYLE'], ['minuscula', 'NOUN', 'UI_STYLE'],
+    ['tipografia', 'NOUN', 'UI_STYLE'], ['espacamento', 'NOUN', 'UI_STYLE'], ['padding', 'NOUN', 'UI_STYLE'],
+    ['margin', 'NOUN', 'UI_STYLE'], ['flexbox', 'NOUN', 'UI_STYLE'], ['glassmorphism', 'NOUN', 'UI_STYLE'],
+    ['responsivo', 'ADJ', 'UI_STYLE'], ['layout', 'NOUN', 'UI_STYLE'], ['pixel', 'NOUN', 'UI_STYLE'],
+    ['pixels', 'NOUN', 'UI_STYLE'], ['tela', 'NOUN', 'UI_POS'], ['borda', 'NOUN', 'UI_STYLE'],
+    ['sombra', 'NOUN', 'UI_STYLE'], ['gradiente', 'NOUN', 'UI_STYLE'], ['opacidade', 'NOUN', 'UI_STYLE'],
+    ['transparencia', 'NOUN', 'UI_STYLE'], ['animacao', 'NOUN', 'UI_STYLE'], ['particula', 'NOUN', 'UI_STYLE'],
+    ['particulas', 'NOUN', 'UI_STYLE'], ['parada', 'NOUN', 'COLLOQ'], ['negocio', 'NOUN', 'COLLOQ'],
+    ['treco', 'NOUN', 'COLLOQ'], ['bagulho', 'NOUN', 'COLLOQ'], ['zika', 'ADJ', 'COLLOQ'],
+    ['brabo', 'ADJ', 'COLLOQ'], ['massa', 'ADJ', 'COLLOQ'], ['daora', 'ADJ', 'COLLOQ'],
+    ['maneiro', 'ADJ', 'COLLOQ'], ['sinistro', 'ADJ', 'COLLOQ'], ['firmeza', 'INTJ', 'COLLOQ'],
+    ['tranquilo', 'ADJ', 'COLLOQ'], ['suave', 'ADJ', 'COLLOQ'], ['pfv', 'ADV', 'COLLOQ'],
+    ['tbm', 'ADV', 'COLLOQ'], ['tmb', 'ADV', 'COLLOQ'], ['msg', 'NOUN', 'COLLOQ'],
+    ['btn', 'NOUN', 'COLLOQ'], ['btns', 'NOUN', 'COLLOQ'], ['bg', 'NOUN', 'COLLOQ'],
+    ['navbar', 'NOUN', 'UI_STYLE'], ['sidebar', 'NOUN', 'UI_STYLE'], ['modal', 'NOUN', 'UI_STYLE'],
+    ['dropdown', 'NOUN', 'UI_STYLE'], ['tooltip', 'NOUN', 'UI_STYLE'], ['slider', 'NOUN', 'UI_STYLE'],
+    ['checkbox', 'NOUN', 'UI_STYLE'], ['favicon', 'NOUN', 'UI_STYLE'], ['viewport', 'NOUN', 'UI_STYLE'],
+  ];
+  const insExtraVocab = db.prepare(
+    'INSERT OR IGNORE INTO pt_vocab (word, normalized, lemma, pos, trait) VALUES (?, ?, ?, ?, ?)'
+  );
+  const insExtraLex = db.prepare(
+    'INSERT OR IGNORE INTO lexicon (word, normalized, canonical, pos, intent, weight) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  for (const [w, pos, trait] of extraEverydayWords) {
+    const nw = normalizeWord(w);
+    insExtraVocab.run([w, nw, nw, pos, trait]);
+    insExtraLex.run([w, nw, w, pos, trait.startsWith('ACTION') || trait.startsWith('GAME') || trait.startsWith('UI') ? trait : null, 8]);
+  }
+  insExtraVocab.free();
+  insExtraLex.free();
+
+  // Treina e salva uma Rede Neural Profunda REAL (3 camadas: 32768 → 608 → 256 → 32, >20M parâmetros, Int8 + Momentum + Cosine!)
+  console.log('Treinando rede neural profunda local (20M+ parâmetros, Momentum + Cosine LR + Best-Val)...');
   const nn = trainNeuralClassifier();
   console.log(
     `Rede neural treinada: ${nn.config.totalParams.toLocaleString('pt-BR')} parâmetros · ${nn.config.sampleCount} exemplos · ${nn.config.numClasses} classes · treino: ${nn.config.trainAccuracy}% · validação (não vista): ${nn.config.valAccuracy}%`
@@ -894,6 +953,40 @@ async function main() {
     ['pausa', 'retomar', 'jogo_mecanica', 0.9],
     ['rapido', 'dificil', 'jogo_dificuldade', 0.9],
     ['devagar', 'facil', 'jogo_dificuldade', 0.9],
+    ['movimentar', 'controles', 'jogo_controle', 1.0],
+    ['mover', 'botoes', 'jogo_controle', 0.95],
+    ['andar', 'setas', 'jogo_controle', 0.95],
+    ['dpad', 'joystick', 'jogo_controle', 1.0],
+    ['touch', 'celular', 'jogo_controle', 0.95],
+    ['wasd', 'setas', 'jogo_controle', 1.0],
+    ['atirar', 'tiro', 'jogo_controle', 1.0],
+    ['boss', 'chefe', 'jogo_mecanica', 1.0],
+    ['canto', 'inferior', 'ui_posicao', 0.9],
+    ['canto', 'superior', 'ui_posicao', 0.9],
+    ['embaixo', 'inferior', 'ui_posicao', 1.0],
+    ['acima', 'topo', 'ui_posicao', 1.0],
+    ['lateral', 'esquerda', 'ui_posicao', 0.9],
+    ['lateral', 'direita', 'ui_posicao', 0.9],
+    ['letra', 'texto', 'estilo_texto', 1.0],
+    ['texto', 'vermelho', 'estilo_texto', 0.9],
+    ['centralizar', 'centro', 'estilo_texto', 1.0],
+    ['negrito', 'bold', 'estilo_texto', 1.0],
+    ['isso', 'confirmar', 'conversa', 1.0],
+    ['bora', 'confirmar', 'conversa', 0.95],
+    ['fechou', 'confirmar', 'conversa', 0.95],
+    ['pode', 'confirmar', 'conversa', 0.9],
+    ['quando', 'evento', 'compilador_acao', 1.0],
+    ['clicar', 'evento', 'compilador_acao', 1.0],
+    ['apertar', 'tecla', 'compilador_acao', 0.95],
+    ['confete', 'festa', 'compilador_acao', 0.9],
+    ['sistema', 'login', 'sistema_modulo', 1.0],
+    ['sistema', 'moedas', 'sistema_modulo', 1.0],
+    ['sistema', 'loja', 'sistema_modulo', 1.0],
+    ['sistema', 'ranking', 'sistema_modulo', 1.0],
+    ['sistema', 'conquistas', 'sistema_modulo', 1.0],
+    ['sistema', 'comentarios', 'sistema_modulo', 1.0],
+    ['sistema', 'sorteio', 'sistema_modulo', 1.0],
+    ['sistema', 'senha', 'sistema_modulo', 1.0],
   ];
   for (const [a, b, rel, w] of manualGraph) {
     addEdge(a, b, rel, w);
@@ -901,8 +994,8 @@ async function main() {
   }
   insWc.free();
 
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 3.22M+ WordGraph')");
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v6-wordgraph-3m')");
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 20M+ Momentum WordGraph')");
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v8-wordgraph-20m')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('language', 'pt-BR')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('built_at', ?)", [new Date().toISOString()]);
 

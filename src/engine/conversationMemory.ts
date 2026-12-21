@@ -4,6 +4,7 @@ import type {
   GenerationPlan,
   MemoryAction,
   MemoryFact,
+  PendingAction,
   PendingBrief,
   ThinkingStep,
 } from '../types';
@@ -91,6 +92,7 @@ function cloneMemory(mem?: ConversationMemory | null): ConversationMemory {
     lastTopic: mem.lastTopic,
     lastUserMessage: mem.lastUserMessage,
     lastAssistantOffer: mem.lastAssistantOffer,
+    pendingAction: mem.pendingAction ? { ...mem.pendingAction } : null,
     entities: Array.isArray(mem.entities) ? [...mem.entities] : [],
     updatedAt: mem.updatedAt || Date.now(),
   };
@@ -810,4 +812,89 @@ export function summarizeMemoryCompact(mem: ConversationMemory | null | undefine
     parts.push(`último passo: ${last.summary}${last.detail ? ` (${last.detail})` : ''}`);
   }
   return parts.join('; ');
+}
+
+export function setPendingAction(
+  mem: ConversationMemory | null | undefined,
+  action: PendingAction | null
+): ConversationMemory {
+  const next = cloneMemory(mem);
+  next.pendingAction = action;
+  next.updatedAt = Date.now();
+  return next;
+}
+
+export function inferPendingActionFromReply(
+  replyText: string,
+  hasActiveProject: boolean
+): PendingAction | null {
+  const norm = normalizePt(replyText);
+  // Se a própria assistente fez uma pergunta propondo uma ação concreta, captura!
+  if (!replyText.includes('?')) return null;
+
+  const colorMatch = norm.match(
+    /\b(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon)\b/
+  );
+
+  if (
+    hasActiveProject &&
+    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|texto\s+puro)\b/.test(norm) &&
+    colorMatch
+  ) {
+    return {
+      kind: 'edit_prompt',
+      prompt: `deixa somente o texto e muda a cor do texto para ${colorMatch[1]}`,
+      summary: `Deixar somente o texto em ${colorMatch[1]}`,
+      timestamp: Date.now(),
+    };
+  }
+  if (
+    hasActiveProject &&
+    /\b(texto|letra|letras|fonte)\b/.test(norm) &&
+    colorMatch &&
+    /\b(quer|posso|deseja|vou|fazer|deixar|mudar|trocar|pintar|colocar)\b/.test(norm)
+  ) {
+    return {
+      kind: 'edit_prompt',
+      prompt: `muda a cor do texto para ${colorMatch[1]}`,
+      summary: `Mudar a cor do texto para ${colorMatch[1]}`,
+      timestamp: Date.now(),
+    };
+  }
+  if (
+    hasActiveProject &&
+    /\b(botoes?\s+de\s+movimento|controle(?:s)?\s+(?:na\s+tela|touch)|setas?\s+na\s+tela|movimentar)\b/.test(norm)
+  ) {
+    return {
+      kind: 'edit_prompt',
+      prompt: 'adiciona botões de movimento embaixo',
+      summary: 'Adicionar botões de movimento na tela',
+      timestamp: Date.now(),
+    };
+  }
+  if (
+    hasActiveProject &&
+    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto)\b/.test(norm)
+  ) {
+    return {
+      kind: 'edit_prompt',
+      prompt: 'deixa somente o texto',
+      summary: 'Deixar somente o texto',
+      timestamp: Date.now(),
+    };
+  }
+  if (
+    hasActiveProject &&
+    colorMatch &&
+    /\b(quer|posso|deseja|vou|mudo|troco|deixo|faco|coloco)\b/.test(norm) &&
+    !/\bou\b/.test(norm.slice(norm.indexOf(colorMatch[1])))
+  ) {
+    return {
+      kind: 'edit_prompt',
+      prompt: `muda a cor para ${colorMatch[1]}`,
+      summary: `Mudar cor para ${colorMatch[1]}`,
+      timestamp: Date.now(),
+    };
+  }
+  return null;
 }

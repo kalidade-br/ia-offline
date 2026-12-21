@@ -102,6 +102,13 @@ export interface MemoryAction {
   timestamp: number;
 }
 
+export interface PendingAction {
+  kind: 'edit_prompt' | 'build_prompt';
+  prompt: string;
+  summary: string;
+  timestamp: number;
+}
+
 export interface ConversationMemory {
   facts: MemoryFact[];
   actions: MemoryAction[];
@@ -110,6 +117,7 @@ export interface ConversationMemory {
   lastTopic?: string;
   lastUserMessage?: string;
   lastAssistantOffer?: string;
+  pendingAction?: PendingAction | null;
   entities: string[];
   updatedAt: number;
 }

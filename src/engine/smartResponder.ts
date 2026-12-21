@@ -13,6 +13,14 @@ const STOP_WORDS = new Set([
   'estou', 'foi', 'ser', 'ter', 'vai', 'vou', 'ja', 'nao', 'sim', 'bem', 'mal', 'muito',
   'mais', 'menos', 'ai', 'ae', 'aqui', 'la', 'ali', 'ate', 'sobre', 'como', 'quando',
   'onde', 'qual', 'quais', 'por', 'porque', 'pq', 'tipo', 'coisa', 'algo',
+  'deve', 'pode', 'preciso', 'precisa', 'quero', 'queria', 'consegue', 'conseguir',
+  'faz', 'fazer', 'faca', 'deixa', 'deixar', 'coloca', 'colocar', 'bota', 'botar',
+  'tira', 'tirar', 'muda', 'mudar', 'troca', 'trocar', 'fica', 'ficar', 'agora',
+  'depois', 'antes', 'mesmo', 'certo', 'verdade', 'claro', 'beleza', 'blz', 'ok',
+  'okay', 'show', 'top', 'bora', 'manda', 'jeito', 'modo', 'forma', 'parte', 'lugar',
+  'tela', 'aqui', 'todo', 'toda', 'todos', 'todas', 'tudo', 'nada', 'ainda', 'entao',
+  'favor', 'pfv', 'pf', 'pra', 'pro', 'num', 'numa', 'esse', 'essa', 'esses', 'essas',
+  'aquele', 'aquela', 'dele', 'dela', 'deles', 'delas', 'nele', 'nela', 'comigo',
 ]);
 
 export function pickFreshReply(candidates: string[], recentReplies: string[]): string {
@@ -52,12 +60,6 @@ export function buildIntelligentFallback(
 ): SmartReplyOutput {
   const userName = getFact(memory, 'user_name')?.value;
   const namePrefix = userName ? `${userName}, ` : '';
-  const lastAction = memory?.actions.length ? memory.actions[memory.actions.length - 1] : null;
-  const memoryContextLine = lastAction
-    ? `\n*(Lembro que o último passo foi: **${lastAction.summary}**${lastAction.detail ? ` — ${lastAction.detail}` : ''}.)*`
-    : memory?.currentGoal
-      ? `\n*(Lembro que nosso foco atual é: **${memory.currentGoal}**.)*`
-      : '';
   const graphHintWords = graph
     ? Array.from(
         new Set(
@@ -68,7 +70,7 @@ export function buildIntelligentFallback(
       ).slice(0, 3)
     : [];
   const graphNote = graphHintWords.length
-    ? ` (pelo grafo de palavras, liguei isso a: ${graphHintWords.join(', ')})`
+    ? ` (${graphHintWords.join(', ')})`
     : '';
 
   // 1. Verifica emoções / estado do usuário / conversa humana
@@ -196,65 +198,62 @@ export function buildIntelligentFallback(
     activePlan && /\b(space\s*invaders|defesa\s+espacial|tiro|shooter)\b/i.test(activeHaystack)
   );
 
-  // Se existe um JOGO aberto — responde focado em modificar aquele jogo!
+  // Se existe um JOGO aberto — responde de forma natural e direta sobre o jogo!
   if (isGameActive && activePlan) {
     const reply = isShooterActive
       ? pickFreshReply(
           [
-            `${namePrefix}entendi as palavras ${wordListText}${correctionsNote}${graphNote}, mas não vou trocar nem apagar **"${activePlan.customTitle}"**! Me diz como quer ajustar seu jogo de tiro: **cor do tiro/fundo**, **tiro duplo/triplo**, **tiro rápido/auto-tiro**, **mais inimigos**, **chefe (boss)**, **vidas/escudo** ou **velocidade**?${memoryContextLine}`,
-            `${namePrefix}li ${wordListText}${correctionsNote}${graphNote} mantendo **"${activePlan.customTitle}"** intacto. Pra eu mexer direto no código do jogo sem fazer algo nada a ver: o que exatamente deve mudar (cor, arma, inimigos, boss, velocidade ou vidas)?${memoryContextLine}`,
+            `${namePrefix}mantenho **"${activePlan.customTitle}"** aberto sem apagar nada. Você pode me pedir direto, por exemplo: **botões de movimento embaixo** (ou no canto que quiser), **cor do tiro/fundo**, **tiro duplo/triplo**, **tiro rápido**, **mais inimigos**, **chefe (boss)** ou **vidas/escudo**!`,
+            `${namePrefix}não mexi em nada de **"${activePlan.customTitle}"** ainda pra não errar o que você imaginou. Quer adicionar **controles na tela** (ex.: esquerda/direita e atirar no canto inferior), mudar **cores/tiro**, colocar **boss** ou alterar **velocidade/inimigos**?`,
           ],
           recentReplies
         )
       : pickFreshReply(
           [
-            `${namePrefix}entendi as palavras ${wordListText}${correctionsNote}${graphNote}, mas não vou apagar **"${activePlan.customTitle}"**! Quer alterar **cor/fundo**, adicionar **final de chegada**, mexer na **dificuldade/velocidade**, colocar **vidas/escudo**, **botão de pausa** ou efeitos como **chuva/neve/estrelas**?${memoryContextLine}`,
-            `${namePrefix}li ${wordListText}${correctionsNote}${graphNote} pensando no jogo **"${activePlan.customTitle}"**. Pra eu alterar exatamente o que você imaginou (sem inventar errado): qual comportamento isso deve ter — pontuação, obstáculo, visual ou vitória?${memoryContextLine}`,
+            `${namePrefix}mantenho **"${activePlan.customTitle}"** intacto. Posso colocar **botões de movimento na tela** (embaixo, nas laterais ou no canto que preferir), mudar **cores/fundo**, adicionar **final de chegada**, **vidas/escudo**, **pausa** ou **chuva/estrelas**. O que quer ajustar?`,
+            `${namePrefix}me diz certinho como quer mudar **"${activePlan.customTitle}"** — controles na tela, velocidade, dificuldade, cor, vidas ou algum efeito visual — que eu aplico direto no código sem apagar seu jogo.`,
           ],
           recentReplies
         );
     return {
       reply,
       quickReplies: isShooterActive
-        ? ['Tiro vermelho', 'Tiro duplo', 'Coloca chefe (boss)', 'Mais rápido']
-        : ['Coloca final de chegada', 'Coloca 3 vidas', 'Coloca chuva no jogo', 'Adiciona botão de pausa'],
+        ? ['Adiciona botões de movimento embaixo', 'Tiro vermelho', 'Tiro duplo', 'Coloca chefe (boss)']
+        : ['Adiciona botões de movimento embaixo', 'Coloca final de chegada', 'Coloca 3 vidas', 'Adiciona botão de pausa'],
       thinkingSteps: [
-        { step: 1, title: 'Análise contextual (jogo ativo)', detail: `Palavras-chave: ${wordListText}. Neural: ${nnTopLabel || 'n/a'} (${(nnProb * 100).toFixed(1)}%). ${elapsed} ms.` },
+        { step: 1, title: 'Análise contextual (jogo ativo)', detail: `Jogo ativo: "${activePlan.customTitle}". Neural: ${nnTopLabel || 'n/a'} (${(nnProb * 100).toFixed(1)}%). ${elapsed} ms.` },
       ],
     };
   }
 
   // Se existe um SITE/APP aberto — responde focado em editar/expandir aquele projeto!
   if (activePlan) {
-    const unknownNote = unknownWords.length
-      ? ` (não achei **${unknownWords.join(', ')}** no meu vocabulário de 261 mil palavras — é nome próprio ou gíria?)`
-      : '';
     const reply = pickFreshReply(
       [
-        `${namePrefix}entendi que você falou sobre ${wordListText}${correctionsNote}${graphNote}${unknownNote} enquanto estamos em **"${activePlan.customTitle}"**. Você quer que eu **adicione isso como uma nova seção**, **troque algum texto**, **mude as cores/estilo** ou é um assunto separado?${memoryContextLine}`,
-        `${namePrefix}anotado: ${wordListText}${correctionsNote}${graphNote}${unknownNote}. Em **"${activePlan.customTitle}"**, eu consigo adicionar seções (carta, linha do tempo, galeria de fotos, quiz, contador), inserir frases/datas ou mudar o visual. Como exatamente você quer aplicar isso?${memoryContextLine}`,
+        `${namePrefix}sobre **"${activePlan.customTitle}"**: posso **deixar somente o texto**, **mudar a cor do texto ou do fundo**, **adicionar um botão em qualquer canto**, **trocar textos/título** ou **inserir uma nova seção**. O que exatamente você quer mudar?`,
+        `${namePrefix}continuo com **"${activePlan.customTitle}"** aberto aqui. Me fala o ajuste direto (ex.: *"deixa só o texto vermelho"*, *"adiciona botão no canto inferior direito"*, *"troca o título"* ou *"muda o fundo para preto"*) que eu já aplico!`,
       ],
       recentReplies
     );
     return {
       reply,
-      quickReplies: ['Adiciona galeria de fotos', 'Adiciona linha do tempo', 'O que já fizemos?', 'Muda o tema para escuro'],
+      quickReplies: ['Deixa somente o texto', 'Muda a cor do texto para vermelho', 'Adiciona botão no canto inferior direito', 'Muda o tema para escuro'],
       thinkingSteps: [
-        { step: 1, title: 'Análise contextual (projeto ativo)', detail: `Palavras-chave: ${wordListText}. ${unknownWords.length} termo(s) fora do vocabulário. ${elapsed} ms.` },
+        { step: 1, title: 'Análise contextual (projeto ativo)', detail: `Projeto ativo: "${activePlan.customTitle}". ${elapsed} ms.` },
       ],
     };
   }
 
-  // Sem projeto aberto — responde especificamente sobre as palavras do usuário e convida a criar sob medida!
+  // Sem projeto aberto — responde direto, sem jargão robótico!
   const unknownNote = unknownWords.length
-    ? `\nNotei que ${unknownWords.length === 1 ? `a palavra **"${unknownWords[0]}"**` : `as palavras **${unknownWords.join(', ')}**`} não aparece no meu vocabulário oficial (pode ser nome próprio, marca ou gíria nova) — se for o nome do seu projeto ou de alguém, é só avisar!`
+    ? `\n(Se **${unknownWords.join(', ')}** for nome próprio ou marca, pode usar normalmente!)`
     : '';
 
   const reply = pickFreshReply(
     [
-      `${namePrefix}analisei ${wordListText}${correctionsNote}${graphNote}.${unknownNote}${memoryContextLine}\nPra te ajudar exatamente do jeito que você quer (sem nada pronto/genérico), me diz: você quer **criar um site/app personalizado sobre isso**, **fazer um jogo** ou **conversar/tirar uma dúvida**?`,
-      `${namePrefix}entendi os pontos ${wordListText}${correctionsNote}${graphNote}.${unknownNote}${memoryContextLine}\nSe a ideia for montar uma página com esse tema, me conta **pra quem é**, **o que você quer colocar dentro** e **qual estilo prefere** que eu já preparo tudo sob medida — ou me explica mais se for outra coisa!`,
-      `${namePrefix}peguei a ideia de ${wordListText}${correctionsNote}${graphNote}.${unknownNote}${memoryContextLine}\nNão vou chutar resposta vaga: qual resultado você espera agora — explicação detalhada, um projeto web personalizado ou uma alteração específica?`,
+      `${namePrefix}entendi a ideia${graphNote}.${unknownNote}\nVocê quer que eu **crie um site ou página** com isso, **faça um jogo** ou só **converse/responda uma dúvida**?`,
+      `${namePrefix}me diz o que você quer construir com ${wordListText}${correctionsNote}${unknownNote} — um site personalizado, um app, um jogo ou prefere que eu explique melhor?`,
+      `${namePrefix}pra eu acertar de primeira sem inventar nada pronto: o que você quer fazer agora com isso?`,
     ],
     recentReplies
   );

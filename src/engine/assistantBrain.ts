@@ -33,10 +33,12 @@ import {
   buildMemoryThinkingStep,
   extractMemoryFromUserMessage,
   handleMemoryQuery,
+  inferPendingActionFromReply,
   rebuildMemoryFromMessages,
   recordActionInMemory,
   recordAssistantTurnInMemory,
   resolveInlineMemoryRefs,
+  setPendingAction,
 } from './conversationMemory';
 
 interface DictionaryRow {
@@ -360,6 +362,14 @@ export function routeUserMessage(
     }
     if ('reply' in out && typeof out.reply === 'string') {
       mem = recordAssistantTurnInMemory(mem, out.reply);
+      if (out.type === 'chat') {
+        const inferred = inferPendingActionFromReply(out.reply, Boolean(activeFiles));
+        mem = setPendingAction(mem, inferred);
+      } else {
+        mem = setPendingAction(mem, null);
+      }
+    } else if (out.type === 'build') {
+      mem = setPendingAction(mem, null);
     }
     return { ...out, memory: mem } as BrainOutcome;
   };
@@ -386,6 +396,86 @@ export function routeUserMessage(
         ? memQuery.thinkingSteps
         : withNn(memQuery.thinkingSteps),
     };
+  }
+
+  // 0b. Confirmação conversacional ("isso", "sim", "pode", "bora", "manda", "exato", "ok"...)
+  //     Se a assistente propôs uma ação antes (ex.: "quer que eu mude o texto para vermelho?"),
+  //     executa NA HORA em vez de procurar "isso" no dicionário!
+  const isBareConfirm =
+    !pendingBrief &&
+    /^(?:isso|isso\s+mesmo|eh\s+isso|e\s+isso|sim|s|ss|pode|pode\s+ser|pode\s+fazer|pode\s+aplicar|pode\s+mandar|pode\s+ir|faz|faz\s+isso|faca|faca\s+isso|bora|manda|manda\s+ver|manda\s+bala|manda\s+ai|ok|okay|beleza|blz|fechou|claro|com\s+certeza|exato|exatamente|aham|uhum|quero|quero\s+sim|concordo|confirmo|vai|vai\s+la|aplica|certo|perfeito|show|top|positiv[ao])(?:\s+(?:mesmo|sim|ai|por\s+favor|pfv|pf|agora|forja))?[.!?]*$/.test(
+      norm
+    );
+  const isBareReject =
+    !pendingBrief &&
+    Boolean(nextMemory.pendingAction) &&
+    /^(?:nao|n|agora\s+nao|deixa|deixa\s+quieto|cancela|cancelar|esquece|melhor\s+nao|nao\s+precisa|nop|nope)[.!?]*$/.test(
+      norm
+    );
+
+  if (isBareReject && nextMemory.pendingAction) {
+    const cancelledSummary = nextMemory.pendingAction.summary;
+    nextMemory = setPendingAction(nextMemory, null);
+    return finalizeOutcome({
+      type: 'chat',
+      reply: `Beleza, não fiz "${cancelledSummary}". Me diz o que você prefere ajustar!`,
+      thinkingSteps: withNn([
+        { step: 1, title: 'Confirmação cancelada', detail: `Ação pendente descartada: ${cancelledSummary}.` },
+      ]),
+    });
+  }
+
+  if (isBareConfirm) {
+    let pending = nextMemory.pendingAction || null;
+    if (!pending && historyMessages.length > 0) {
+      for (let i = historyMessages.length - 1; i >= 0; i--) {
+        if (historyMessages[i].role === 'assistant') {
+          pending = inferPendingActionFromReply(historyMessages[i].text, Boolean(activeFiles));
+          break;
+        }
+      }
+    }
+    if (pending) {
+      nextMemory = setPendingAction(nextMemory, null);
+      if (pending.kind === 'build_prompt') {
+        return finalizeOutcome({ type: 'build', resolvedPrompt: pending.prompt, pendingBrief: null });
+      }
+      if (activeFiles && activePlan) {
+        const pNorm = normalizePt(pending.prompt);
+        const execPatch = trySmartLivePatch(pending.prompt, pNorm, activeFiles, activePlan, t0);
+        if (execPatch) {
+          const enrichedSteps = withNn([
+            {
+              step: 1,
+              title: 'Confirmação executada',
+              detail: `Você confirmou "${rawInput}" → executei: ${pending.summary}.`,
+            },
+            ...execPatch.thinkingSteps,
+          ]);
+          return finalizeOutcome({
+            type: 'edit',
+            reply: execPatch.reply,
+            files: execPatch.files,
+            plan: { ...execPatch.plan, thinkingSteps: enrichedSteps },
+            thinkingSteps: enrichedSteps,
+            quickReplies: execPatch.quickReplies,
+          });
+        }
+      }
+    }
+    // Mesmo sem ação pendente clara, NUNCA manda "isso"/"sim" para o dicionário!
+    return finalizeOutcome({
+      type: 'chat',
+      reply: activePlan
+        ? `Beleza! Me diz rapidinho **qual alteração** você quer aplicar em **"${activePlan.customTitle}"** (ex.: *"muda a cor do texto para vermelho"*, *"deixa somente o texto"* ou *"adiciona botões de movimento embaixo"*) que eu já faço na hora.`
+        : 'Beleza! Me diz o que você quer criar ou fazer agora que eu já começo.',
+      quickReplies: activePlan
+        ? ['Deixa somente o texto', 'Muda a cor do texto para vermelho', 'Adiciona botões de movimento embaixo']
+        : ['Quero um site', 'Faz um jogo de tiro', 'Faz jogo do dino'],
+      thinkingSteps: withNn([
+        { step: 1, title: 'Confirmação recebida', detail: `"${rawInput}" reconhecido como confirmação conversacional (sem buscar no dicionário).` },
+      ]),
+    });
   }
 
   // 0. Pedido explícito de análise palavra por palavra ("analisa: faz um site com busca sem som")
@@ -724,7 +814,7 @@ export function routeUserMessage(
 
   // 5. Tenta aplicar EDIÇÃO AO VIVO se houver um aplicativo/site aberto
   const hasEditVerb =
-    /\b(troca|trocar|troque|muda|mudar|mude|altera|alterar|altere|edita|editar|edite|substitui|substituir|substitua|deixa|deixar|deixe|bota|botar|coloca|colocar|poe|por|ponha|usa|usar|aplica|aplicar|volta|voltar|reseta|resetar|quero|transforma|transformar|passa|passar|define|definir|escolhe|escolher|joga|taca|mete|estiliza|customiza|personaliza|repinta|recolore|refaz|adiciona|adicionar|adicione|insere|inserir|remove|remover|tira|tirar|arranca|exclui|apaga|elimina|ativa|ativar|desativa|desativar|liga|ligar|desliga|desligar|muta|mutar|aumenta|aumentar|diminui|diminuir|arredonda|arredondar|separa|separar|junta|juntar|traduz|traduzir|corrige|corrigir|ajusta|ajustar|atualiza|atualizar|pinta|pintar|faz|faze|faca|fazer|ficar|fica|colorir|colore|tornar|torna)\b/.test(
+    /\b(troca|trocar|troque|muda|mudar|mude|altera|alterar|altere|edita|editar|edite|substitui|substituir|substitua|deixa|deixar|deixe|bota|botar|coloca|colocar|poe|por|ponha|usa|usar|aplica|aplicar|volta|voltar|reseta|resetar|quero|transforma|transformar|passa|passar|define|definir|escolhe|escolher|joga|taca|mete|estiliza|customiza|personaliza|repinta|recolore|refaz|adiciona|adicionar|adicione|insere|inserir|remove|remover|tira|tirar|arranca|exclui|apaga|elimina|ativa|ativar|desativa|desativar|liga|ligar|desliga|desligar|muta|mutar|aumenta|aumentar|diminui|diminuir|arredonda|arredondar|separa|separar|junta|juntar|traduz|traduzir|corrige|corrigir|ajusta|ajustar|atualiza|atualizar|pinta|pintar|faz|faze|faca|fazer|ficar|fica|colorir|colore|tornar|torna|movimentar|movimenta|mover|move|andar|anda|controlar|controla|centralizar|centraliza|sublinhar|sublinha|alinhar|alinha|esconder|esconde|implementa|implementar|programa|programar|configura|configurar|protege|proteger)\b/.test(
       norm
     );
   const nnSuggestsEdit =

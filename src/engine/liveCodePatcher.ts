@@ -1,5 +1,6 @@
 import type { GeneratedFiles, GenerationPlan, ThinkingStep } from '../types';
 import { normalizePt } from './sqliteStore';
+import { tryCompileCustomBehaviorOrSystem } from './behaviorCompiler';
 
 export interface LivePatchResult {
   reply: string;
@@ -27,13 +28,27 @@ function applyJsToBoth(files: GeneratedFiles, fn: (js: string) => string): Gener
   return { ...files, scriptJs: nextJs, singleHtml: nextSingle };
 }
 
+function injectCssIntoHtml(html: string, extraCss: string): string {
+  if (/<\/style>/i.test(html)) {
+    return html.replace(/<\/style>/i, `\n${extraCss}\n  </style>`);
+  }
+  const styleBlock = `  <style>\n${extraCss}\n  </style>\n`;
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `${styleBlock}</head>`);
+  }
+  if (/<body[^>]*>/i.test(html)) {
+    return html.replace(/(<body[^>]*>)/i, `${styleBlock}$1`);
+  }
+  return `${styleBlock}${html}`;
+}
+
 function applyCssToBoth(files: GeneratedFiles, extraCss: string): GeneratedFiles {
-  const nextCss = `${files.styleCss}\n${extraCss}\n`;
-  const nextSingle = files.singleHtml.replace(
-    /<\/style>/i,
-    `\n${extraCss}\n  </style>`
-  );
-  return { ...files, styleCss: nextCss, singleHtml: nextSingle };
+  const nextCss = `${files.styleCss}\n${extraCss}\n`.trimStart();
+  const nextSingle = injectCssIntoHtml(files.singleHtml, extraCss);
+  const nextIndex = /<\/style>/i.test(files.indexHtml)
+    ? files.indexHtml.replace(/<\/style>/i, `\n${extraCss}\n  </style>`)
+    : files.indexHtml;
+  return { ...files, styleCss: nextCss, singleHtml: nextSingle, indexHtml: nextIndex };
 }
 
 function extractNumber(raw: string, fallback: number, min = 10, max = 99999): number {
@@ -933,14 +948,401 @@ function stripFontsFromHtmlAndCss(files: GeneratedFiles): GeneratedFiles {
   };
 }
 
+function parseScreenPosition(norm: string): {
+  id: 'bottom_center' | 'top_center' | 'bottom_left' | 'bottom_right' | 'top_left' | 'top_right' | 'center' | 'sides';
+  label: string;
+  css: string;
+} {
+  if (/\b(latera(?:l|is)|dos?\s+lados?|cada\s+lado|esquerda\s+e\s+direita)\b/.test(norm)) {
+    return { id: 'sides', label: 'nas laterais (esquerda + direita)', css: '' };
+  }
+  if (/\b(canto\s+superior\s+esquerdo|em\s+cima\s+a?\s*esquerda|topo\s+a?\s*esquerda|superior\s+esquerdo)\b/.test(norm)) {
+    return { id: 'top_left', label: 'no canto superior esquerdo', css: 'top:16px;left:16px;' };
+  }
+  if (/\b(canto\s+superior\s+direito|em\s+cima\s+a?\s*direita|topo\s+a?\s*direita|superior\s+direito)\b/.test(norm)) {
+    return { id: 'top_right', label: 'no canto superior direito', css: 'top:16px;right:16px;' };
+  }
+  if (/\b(canto\s+inferior\s+esquerdo|em\s*baixo\s+a?\s*esquerda|baixo\s+a?\s*esquerda|inferior\s+esquerdo)\b/.test(norm)) {
+    return { id: 'bottom_left', label: 'no canto inferior esquerdo', css: 'bottom:16px;left:16px;' };
+  }
+  if (/\b(canto\s+inferior\s+direito|em\s*baixo\s+a?\s*direita|baixo\s+a?\s*direita|inferior\s+direito)\b/.test(norm)) {
+    return { id: 'bottom_right', label: 'no canto inferior direito', css: 'bottom:16px;right:16px;' };
+  }
+  if (/\b(em\s+cima|para\s+cima|pra\s+cima|no\s+topo|pro\s+topo|para\s+o\s+topo|topo\s+da\s+tela|parte\s+de\s+cima|superior|acima)\b/.test(norm)) {
+    return { id: 'top_center', label: 'em cima (topo centralizado)', css: 'top:16px;left:50%;transform:translateX(-50%);' };
+  }
+  if (/\b(no\s+meio|no\s+centro|centralizad[ao])\b/.test(norm)) {
+    return { id: 'center', label: 'no centro da tela', css: 'top:50%;left:50%;transform:translate(-50%,-50%);' };
+  }
+  if (/\b(na\s+esquerda|a\s+esquerda|lado\s+esquerdo|canto\s+esquerdo)\b/.test(norm) && !/\b(direita|atirar|pular|mover)\b/.test(norm.replace(/na\s+esquerda|a\s+esquerda|lado\s+esquerdo|canto\s+esquerdo/, ''))) {
+    return { id: 'bottom_left', label: 'no lado esquerdo', css: 'bottom:16px;left:16px;' };
+  }
+  if (/\b(na\s+direita|a\s+direita|lado\s+direito|canto\s+direito)\b/.test(norm) && !/\b(esquerda|mover)\b/.test(norm.replace(/na\s+direita|a\s+direita|lado\s+direito|canto\s+direito/, ''))) {
+    return { id: 'bottom_right', label: 'no lado direito', css: 'bottom:16px;right:16px;' };
+  }
+  return { id: 'bottom_center', label: 'embaixo (centralizado)', css: 'bottom:16px;left:50%;transform:translateX(-50%);' };
+}
+
+function tryPatchTextAndTypography(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  const isGame = isGamePlan(plan);
+  if (isGame && !/\b(texto|letra|letras|titulo|placar|fonte|alinhamento|negrito|italico|sublinhado)\b/.test(norm)) {
+    return null;
+  }
+
+  // Cor do texto + possível cor de fundo na mesma frase ("texto branco no fundo preto", "cor do texto vermelha")
+  const textColorRx = /\b(?:cor\s+d[oa]s?\s+(?:texto|letra|letras|fonte|palavra|palavras|titulo)|(?:texto|letra|letras|titulo)\s+(?:em\s+|de\s+|na\s+cor\s+|cor\s+|para\s+|pra\s+|pro\s+)?(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon)|muda(?:r)?\s+(?:o\s+)?texto\s+(?:para|pra|pro)\s+(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon)|troca(?:r)?\s+(?:a\s+)?cor\s+d[oa]\s+texto|pinta(?:r)?\s+(?:o\s+)?texto|deixa(?:r)?\s+(?:o\s+)?texto\s+(?:em\s+)?(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon))\b/;
+  const bgColorMatch = norm.match(/\b(?:fundo|background)\s+(?:em\s+|de\s+|para\s+|pra\s+|pro\s+|cor\s+)?(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon|escuro|claro)\b/);
+  const hexInMsg = raw.match(/#[0-9a-fA-F]{6}\b/);
+
+  const wantsTextColor = textColorRx.test(norm) || (/\b(texto|letra|letras|fonte)\b/.test(norm) && Boolean(findRequestedColor(raw, norm)));
+  const wantsAlign = /\b(centraliza(?:r|do)?|no\s+centro|no\s+meio|alinha(?:r|do)?\s+(?:a\s+esquerda|a\s+direita|no\s+centro|texto))\b/.test(norm);
+  const wantsBold = /\b(negrito|bold|letra\s+grossa|texto\s+grosso)\b/.test(norm);
+  const wantsItalic = /\b(italico|inclinado)\b/.test(norm);
+  const wantsUnderline = /\b(sublinhado|sublinhar|grifado)\b/.test(norm);
+  const wantsUpper = /\b(maiuscula|maiusculas|caps\s*lock|caixa\s+alta)\b/.test(norm);
+  const wantsLower = /\b(minuscula|minusculas|caixa\s+baixa)\b/.test(norm);
+  const sizePxMatch = raw.match(/\b(\d{2,3})\s*px\b/i);
+  const wantsBigger = /\b(texto\s+(?:maior|grande|gigante)|aumenta(?:r)?\s+(?:o\s+)?texto|letra\s+(?:maior|grande|gigante)|aumenta(?:r)?\s+(?:a\s+)?letra)\b/.test(norm);
+  const wantsSmaller = /\b(texto\s+(?:menor|pequeno)|diminui(?:r)?\s+(?:o\s+)?texto|letra\s+(?:menor|pequena)|diminui(?:r)?\s+(?:a\s+)?letra)\b/.test(norm);
+  const wantsFontFamily = /\b(fonte\s+(?:serif|serifada|mono|monoespacada|arial|helvetica|verdana|georgia|courier|comic|sans))\b/.test(norm);
+
+  if (!(wantsTextColor || (bgColorMatch && !isGame) || wantsAlign || wantsBold || wantsItalic || wantsUnderline || wantsUpper || wantsLower || sizePxMatch || wantsBigger || wantsSmaller || wantsFontFamily)) {
+    return null;
+  }
+
+  const cssRules: string[] = [];
+  const changes: string[] = [];
+  let nextTextHex = plan.theme.text;
+  let nextBgHex = plan.theme.bg;
+
+  if (wantsTextColor) {
+    // Se houver cor de fundo também, evita confundir o texto com a cor do fundo
+    const textPartRaw = raw.replace(/\b(?:no\s+)?fundo\s+(?:em\s+|de\s+|para\s+|pra\s+|pro\s+|cor\s+)?[^\s,.!?]+/gi, '');
+    const textPartNorm = normalizePt(textPartRaw);
+    const col = findRequestedColor(textPartRaw, textPartNorm) || (hexInMsg ? { label: hexInMsg[0], main: hexInMsg[0], light: hexInMsg[0], darkBg: hexInMsg[0], accent: hexInMsg[0] } : null);
+    if (col) {
+      nextTextHex = col.main;
+      cssRules.push(`html, body, p, span, div, h1, h2, h3, h4, li, a, label { color: ${col.main} !important; }`);
+      changes.push(`cor do texto → **${col.label}** (${col.main})`);
+    }
+  }
+
+  if (bgColorMatch && !isGame) {
+    const bgWord = bgColorMatch[1];
+    const bgMap: Record<string, { label: string; hex: string }> = {
+      preto: { label: 'preto', hex: '#09090b' },
+      preta: { label: 'preto', hex: '#09090b' },
+      escuro: { label: 'escuro', hex: '#0f172a' },
+      branco: { label: 'branco', hex: '#ffffff' },
+      branca: { label: 'branco', hex: '#ffffff' },
+      claro: { label: 'claro', hex: '#f8fafc' },
+      vermelho: { label: 'vermelho', hex: '#450a0a' },
+      vermelha: { label: 'vermelho', hex: '#450a0a' },
+      azul: { label: 'azul', hex: '#0c2461' },
+      verde: { label: 'verde', hex: '#052e16' },
+      roxo: { label: 'roxo', hex: '#2e1065' },
+      roxa: { label: 'roxo', hex: '#2e1065' },
+      rosa: { label: 'rosa', hex: '#500724' },
+      amarelo: { label: 'amarelo', hex: '#fef08a' },
+      amarela: { label: 'amarelo', hex: '#fef08a' },
+      laranja: { label: 'laranja', hex: '#431407' },
+      cinza: { label: 'cinza', hex: '#e2e8f0' },
+      ciano: { label: 'ciano', hex: '#083344' },
+      violeta: { label: 'violeta', hex: '#2e1065' },
+      dourado: { label: 'dourado', hex: '#422006' },
+      dourada: { label: 'dourado', hex: '#422006' },
+      neon: { label: 'neon', hex: '#050510' },
+    };
+    const chosen = bgMap[bgWord] || (CANVAS_COLOR_MAP[bgWord] ? { label: CANVAS_COLOR_MAP[bgWord].label, hex: CANVAS_COLOR_MAP[bgWord].darkBg } : null);
+    if (chosen) {
+      nextBgHex = chosen.hex;
+      cssRules.push(`html, body { background: ${chosen.hex} !important; background-image: none !important; }`);
+      changes.push(`cor de fundo → **${chosen.label}** (${chosen.hex})`);
+    }
+  }
+
+  if (wantsAlign) {
+    const align = /\besquerda\b/.test(norm) ? 'left' : /\bdireita\b/.test(norm) ? 'right' : 'center';
+    const alignLabel = align === 'left' ? 'à esquerda' : align === 'right' ? 'à direita' : 'centralizado';
+    cssRules.push(`body, h1, h2, h3, p, main { text-align: ${align} !important; }`);
+    changes.push(`alinhamento → **${alignLabel}**`);
+  }
+  if (wantsBold) {
+    cssRules.push(`body, p, h1, h2, span { font-weight: 700 !important; }`);
+    changes.push('**negrito**');
+  }
+  if (wantsItalic) {
+    cssRules.push(`body, p, h1, h2, span { font-style: italic !important; }`);
+    changes.push('**itálico**');
+  }
+  if (wantsUnderline) {
+    cssRules.push(`body, p, h1, h2, span { text-decoration: underline !important; }`);
+    changes.push('**sublinhado**');
+  }
+  if (wantsUpper) {
+    cssRules.push(`body { text-transform: uppercase !important; }`);
+    changes.push('**MAIÚSCULAS**');
+  } else if (wantsLower) {
+    cssRules.push(`body { text-transform: lowercase !important; }`);
+    changes.push('**minúsculas**');
+  }
+  if (sizePxMatch) {
+    const px = Math.max(10, Math.min(160, Number(sizePxMatch[1])));
+    cssRules.push(`body { font-size: ${px}px !important; line-height: 1.45 !important; }`);
+    changes.push(`tamanho da fonte → **${px}px**`);
+  } else if (wantsBigger) {
+    cssRules.push(`body { font-size: 1.35rem !important; line-height: 1.5 !important; }`);
+    changes.push('texto **maior**');
+  } else if (wantsSmaller) {
+    cssRules.push(`body { font-size: 0.85rem !important; line-height: 1.4 !important; }`);
+    changes.push('texto **menor**');
+  }
+  if (wantsFontFamily) {
+    const ff = /\bmono|courier|monoespac/.test(norm)
+      ? "'JetBrains Mono', ui-monospace, monospace"
+      : /\bserif|georgia/.test(norm)
+        ? "Georgia, 'Times New Roman', serif"
+        : /\bcomic/.test(norm)
+          ? "'Comic Sans MS', cursive, sans-serif"
+          : /\bverdana/.test(norm)
+            ? 'Verdana, sans-serif'
+            : /\barial|helvetica/.test(norm)
+              ? 'Arial, Helvetica, sans-serif'
+              : 'system-ui, -apple-system, sans-serif';
+    cssRules.push(`html, body, * { font-family: ${ff} !important; }`);
+    changes.push(`fonte alterada`);
+  }
+
+  if (cssRules.length === 0) return null;
+
+  let nextFiles = applyCssToBoth(files, cssRules.join('\n'));
+  if (wantsTextColor) {
+    nextFiles = {
+      ...nextFiles,
+      styleCss: replaceCssVarLocal(nextFiles.styleCss, 'text', nextTextHex),
+      singleHtml: replaceCssVarLocal(nextFiles.singleHtml, 'text', nextTextHex),
+    };
+  }
+  if (bgColorMatch && !isGame) {
+    nextFiles = {
+      ...nextFiles,
+      styleCss: replaceCssVarLocal(nextFiles.styleCss, 'bg', nextBgHex),
+      singleHtml: replaceCssVarLocal(nextFiles.singleHtml, 'bg', nextBgHex),
+    };
+  }
+
+  const steps = makeSteps('Estilo do texto atualizado', changes.join('; '), plan, t0);
+  return {
+    reply: `Pronto! Apliquei em **"${plan.customTitle}"**: ${changes.join(' · ')}.`,
+    files: nextFiles,
+    plan: {
+      ...plan,
+      theme: { ...plan.theme, text: nextTextHex, bg: nextBgHex },
+      thinkingSteps: steps,
+    },
+    thinkingSteps: steps,
+    quickReplies: ['Centraliza o texto', 'Deixa o texto maior', 'Fundo preto', 'Desfaz'],
+  };
+}
+
+function tryPatchGameControls(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  const isGame = isGamePlan(plan);
+  const isShooter = isShooterPlan(plan, files);
+  const isDino = plan.blueprintId === 'dino_chrome' || /\bdino\b/i.test(plan.customTitle);
+  const isFlappy = plan.blueprintId === 'flappy_bird' || /\bflappy\b/i.test(plan.customTitle);
+  const isPong = plan.blueprintId === 'pong_neon' || /\bpong\b/i.test(plan.customTitle);
+  const isBreakout = plan.blueprintId === 'breakout_blocks' || /\bbreakout\b/i.test(plan.customTitle);
+
+  // Remover controles de movimento na tela
+  if (
+    /\b(tira|remove|apaga|esconde|desativa)\b/.test(norm) &&
+    /\b(controle|controles|dpad|joystick|botoes\s+de\s+movimento|setas\s+na\s+tela|controle\s+touch)\b/.test(norm)
+  ) {
+    const clean = (h: string) => h.replace(/<!-- FORJA_CTRL_START -->[\s\S]*?<!-- FORJA_CTRL_END -->/g, '');
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: clean(files.singleHtml),
+      indexHtml: clean(files.indexHtml),
+    };
+    const steps = makeSteps('Controles na tela removidos', 'Botões direcionais/ação removidos do jogo.', plan, t0);
+    return {
+      reply: `Removi os botões de controle da tela em **"${plan.customTitle}"**. O teclado continua funcionando normalmente!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // Botão customizado em qualquer posição da tela ("adiciona botão 'X' no canto inferior direito")
+  const hasPositionWord = /\b(em\s*baixo|em\s+cima|topo|canto|inferior|superior|esquerda|direita|lateral|laterais|dos?\s+lados?|centro|meio|tela|rodape)\b/.test(norm);
+  const wantsControlKeywords =
+    /\b(movimentar|movimento|mover|andar|mexer|controlar|controle|controles|dpad|d-pad|joystick|analogico|touch|celular|mobile|setas?|wasd|direcional|direcionais|teclas?)\b/.test(norm) ||
+    (/\b(botoes|botao)\b/.test(norm) &&
+      (/\b(atirar|disparar|pular|saltar|abaixar|esquerda|direita|cima|baixo|andar|mover|jogar)\b/.test(norm) ||
+        (isGame && hasPositionWord)));
+
+  // Reposicionar controles já existentes ("move os botões para o canto superior direito", "coloca os controles nas laterais")
+  const wantsRepositionExisting =
+    files.singleHtml.includes('FORJA_CTRL_START') &&
+    /\b(move|mover|muda|mudar|troca|trocar|joga|coloca|bota|poe|leva)\b/.test(norm) &&
+    /\b(botao|botoes|controle|controles|seta|setas)\b/.test(norm) &&
+    hasPositionWord;
+
+  if (isGame && (wantsControlKeywords || wantsRepositionExisting)) {
+    const pos = parseScreenPosition(norm);
+    const wantsDrag = /\b(mouse|dedo|arrast|toque|touch|seguir\s+o\s+mouse|segue\s+o\s+mouse)\b/.test(norm);
+    const wants4Dir = /\b(4\s*direc|cima|baixo|dpad|d-pad|todas\s+as\s+direc)\b/.test(norm);
+
+    // Escolhe os botões ideais para cada tipo de jogo
+    let leftGroup = '';
+    let rightGroup = '';
+    if (isShooter) {
+      leftGroup = wants4Dir
+        ? `<div class="fg-grid"><span class="fg-empty"></span><button class="fg-btn" data-code="ArrowUp" aria-label="Cima">▲</button><span class="fg-empty"></span><button class="fg-btn" data-code="ArrowLeft" aria-label="Esquerda">◀</button><button class="fg-btn" data-code="ArrowDown" aria-label="Baixo">▼</button><button class="fg-btn" data-code="ArrowRight" aria-label="Direita">▶</button></div>`
+        : `<div class="fg-row"><button class="fg-btn" data-code="ArrowLeft" aria-label="Esquerda">◀</button><button class="fg-btn" data-code="ArrowRight" aria-label="Direita">▶</button></div>`;
+      rightGroup = `<button class="fg-btn fg-act" data-code="Space" aria-label="Atirar">ATIRAR</button>`;
+    } else if (isBreakout) {
+      leftGroup = `<div class="fg-row"><button class="fg-btn" data-code="ArrowLeft" aria-label="Esquerda">◀</button><button class="fg-btn" data-code="ArrowRight" aria-label="Direita">▶</button></div>`;
+      rightGroup = '';
+    } else if (isDino) {
+      leftGroup = `<button class="fg-btn" data-code="ArrowDown" aria-label="Abaixar">▼</button>`;
+      rightGroup = `<button class="fg-btn fg-act" data-code="Space" aria-label="Pular">PULAR</button>`;
+    } else if (isFlappy) {
+      leftGroup = '';
+      rightGroup = `<button class="fg-btn fg-act" data-code="Space" aria-label="Pular">VOAR</button>`;
+    } else if (isPong) {
+      leftGroup = `<div class="fg-col"><button class="fg-btn" data-code="ArrowUp" aria-label="Cima">▲</button><button class="fg-btn" data-code="ArrowDown" aria-label="Baixo">▼</button></div>`;
+      rightGroup = '';
+    } else {
+      leftGroup = `<div class="fg-grid"><span class="fg-empty"></span><button class="fg-btn" data-code="ArrowUp" aria-label="Cima">▲</button><span class="fg-empty"></span><button class="fg-btn" data-code="ArrowLeft" aria-label="Esquerda">◀</button><button class="fg-btn" data-code="ArrowDown" aria-label="Baixo">▼</button><button class="fg-btn" data-code="ArrowRight" aria-label="Direita">▶</button></div>`;
+      rightGroup = '';
+    }
+
+    const bodyMarkup =
+      pos.id === 'sides'
+        ? `${leftGroup ? `<div class="fg-dock" style="bottom:18px;left:18px;">${leftGroup}</div>` : ''}${rightGroup ? `<div class="fg-dock" style="bottom:18px;right:18px;">${rightGroup}</div>` : ''}`
+        : `<div class="fg-dock" style="${pos.css}">${leftGroup}${rightGroup}</div>`;
+
+    const dragScript = wantsDrag || isShooter || isBreakout
+      ? `\n  var cv=document.querySelector('canvas');if(cv){var drag=false;function mv(ev){var r=cv.getBoundingClientRect();var ratio=(ev.clientX-r.left)/Math.max(1,r.width);if(ratio<0.42){fire('ArrowLeft','keydown');fire('ArrowRight','keyup');}else if(ratio>0.58){fire('ArrowRight','keydown');fire('ArrowLeft','keyup');}else{fire('ArrowLeft','keyup');fire('ArrowRight','keyup');}}cv.addEventListener('pointerdown',function(ev){drag=true;mv(ev);});window.addEventListener('pointermove',function(ev){if(drag)mv(ev);});window.addEventListener('pointerup',function(){if(drag){drag=false;fire('ArrowLeft','keyup');fire('ArrowRight','keyup');}});}`
+      : '';
+
+    const snippet = `<!-- FORJA_CTRL_START -->
+<style>
+.fg-dock{position:fixed;z-index:998;display:flex;align-items:center;gap:14px;touch-action:none;user-select:none;-webkit-user-select:none;}
+.fg-row{display:flex;gap:10px;}
+.fg-col{display:flex;flex-direction:column;gap:10px;}
+.fg-grid{display:grid;grid-template-columns:repeat(3,50px);grid-template-rows:repeat(2,50px);gap:6px;}
+.fg-empty{width:50px;height:50px;}
+.fg-btn{min-width:54px;height:54px;padding:0 14px;border-radius:14px;border:1px solid rgba(255,255,255,.32);background:rgba(15,23,42,.82);color:#fff;font:700 16px system-ui,sans-serif;cursor:pointer;backdrop-filter:blur(8px);box-shadow:0 6px 18px rgba(0,0,0,.35);display:inline-flex;align-items:center;justify-content:center;touch-action:none;}
+.fg-btn:active,.fg-btn.on{transform:scale(.94);background:${plan.theme.primary || '#3b82f6'};}
+.fg-act{min-width:92px;height:58px;font-size:13px;letter-spacing:.04em;background:${plan.theme.primary || '#ef4444'};border-color:rgba(255,255,255,.45);}
+</style>
+${bodyMarkup}
+<script>(function(){
+  var keyMap={ArrowLeft:'ArrowLeft',ArrowRight:'ArrowRight',ArrowUp:'ArrowUp',ArrowDown:'ArrowDown',Space:' '};
+  function fire(code,type){var k=keyMap[code]||code;window.dispatchEvent(new KeyboardEvent(type,{code:code,key:k,bubbles:true}));}
+  var timers={};
+  document.querySelectorAll('.fg-btn[data-code]').forEach(function(btn){
+    var code=btn.getAttribute('data-code');
+    function down(e){e.preventDefault();btn.classList.add('on');fire(code,'keydown');clearInterval(timers[code]);if(code==='ArrowLeft'||code==='ArrowRight'){timers[code]=setInterval(function(){fire(code,'keydown');},110);}}
+    function up(e){if(e)e.preventDefault();btn.classList.remove('on');clearInterval(timers[code]);fire(code,'keyup');}
+    btn.addEventListener('pointerdown',down);
+    btn.addEventListener('pointerup',up);
+    btn.addEventListener('pointerleave',up);
+    btn.addEventListener('pointercancel',up);
+  });${dragScript}
+})();</script>
+<!-- FORJA_CTRL_END -->`;
+
+    const clean = (h: string) => h.replace(/<!-- FORJA_CTRL_START -->[\s\S]*?<!-- FORJA_CTRL_END -->/g, '');
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps(
+      'Controles de movimento adicionados',
+      `Botões na tela posicionados ${pos.label} com eventos reais de teclado + toque/mouse${isShooter || isBreakout || wantsDrag ? ' e arrasto no canvas' : ''}.`,
+      plan,
+      t0
+    );
+    const moveHint = isShooter
+      ? '◀ / ▶ e botão **ATIRAR** (além das setas/A/D/Espaço e toque no lado esquerdo/direito do jogo)'
+      : isDino
+        ? '▼ (abaixar) e **PULAR**'
+        : isFlappy
+          ? 'botão **VOAR**'
+          : isPong
+            ? '▲ / ▼'
+            : isBreakout
+              ? '◀ / ▶ (e toque/arrasto na tela)'
+              : 'direcional completo (▲ ◀ ▼ ▶)';
+
+    return {
+      reply: `Pronto! Adicionei os controles de movimento ${pos.label} em **"${plan.customTitle}"**: ${moveHint}. Funciona com mouse, toque no celular e teclado!\n\nSe quiser mudar de lugar, é só dizer (ex.: *"coloca os botões nas laterais"*, *"move para o canto inferior direito"* ou *"coloca em cima"*).`,
+      files: nextFiles,
+      plan: {
+        ...plan,
+        includedModules: [...plan.includedModules.filter((m) => !m.includes('Controles na tela')), 'Controles na tela'],
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
+      quickReplies: ['Coloca os botões nas laterais', 'Move os botões para cima', 'Tiro duplo', 'Desfaz'],
+    };
+  }
+
+  // Botão customizado em qualquer posição da tela para sites/apps/jogos
+  // Ex.: "adiciona um botão 'Voltar' no canto inferior direito" / "coloca botão Entrar embaixo"
+  const customBtnMatch = raw.match(
+    /(?:adiciona|adicionar|adicione|coloca|colocar|bota|botar|insere|cria)\s+(?:um\s+)?bot[ãa]o\s+(?:de\s+|chamado\s+|com\s+(?:o\s+)?texto\s+|dizendo\s+)?["“']?([^"”',.!?]{1,28}?)["”']?\s+(?:no\s+canto|em\s*baixo|em\s+cima|na\s+esquerda|na\s+direita|a\s+esquerda|a\s+direita|no\s+topo|no\s+meio|no\s+centro|dos?\s+lados?|nas?\s+laterais?|no\s+rodape)/i
+  );
+  if (customBtnMatch) {
+    const label = customBtnMatch[1].trim().replace(/\s+(em|no|na|dos?|das?)$/i, '');
+    if (label && !/^(tema|claro|escuro|pausa|pause|movimento|controle|topo)$/i.test(normalizePt(label))) {
+      const pos = parseScreenPosition(norm);
+      const posCss = pos.id === 'sides' ? 'bottom:16px;right:16px;' : pos.css;
+      const btnId = `forjaCustomBtn_${Math.abs(label.split('').reduce((a, ch) => a * 31 + ch.charCodeAt(0), 7))}`;
+      const snippet = `<button id="${btnId}" type="button" style="position:fixed;${posCss}z-index:995;background:${plan.theme.primary || '#2563eb'};color:#fff;border:none;border-radius:10px;padding:10px 18px;font:600 14px system-ui,sans-serif;cursor:pointer;box-shadow:0 6px 18px rgba(0,0,0,.22);">${escapeHtml(label)}</button>`;
+      const nextFiles: GeneratedFiles = {
+        ...files,
+        singleHtml: injectBeforeBodyClose(files.singleHtml, snippet),
+        indexHtml: injectBeforeBodyClose(files.indexHtml, snippet),
+      };
+      const steps = makeSteps('Botão personalizado inserido', `Botão "${label}" posicionado ${pos.label}.`, plan, t0);
+      return {
+        reply: `Adicionei o botão **"${label}"** ${pos.label} em **"${plan.customTitle}"**!`,
+        files: nextFiles,
+        plan: { ...plan, thinkingSteps: steps },
+        thinkingSteps: steps,
+      };
+    }
+  }
+
+  return null;
+}
+
 function tryStripOrPlainPatch(
+  raw: string,
   norm: string,
   files: GeneratedFiles,
   plan: GenerationPlan,
   t0: number
 ): LivePatchResult | null {
   const wantsOnlyText =
-    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|texto\s+puro|puro\s+texto|sem\s+html|como\s+texto|virar\s+texto|transforma\s+em\s+texto|deixa\s+so\s+texto|tira\s+tudo.{0,12}texto)\b/.test(
+    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|texto\s+puro|puro\s+texto|sem\s+html|como\s+texto|virar\s+texto|transforma\s+em\s+texto|deixa\s+so\s+texto|deixar\s+so\s+texto|deixar\s+somente\s+(?:o\s+)?texto|tira\s+tudo.{0,12}texto)\b/.test(
       norm
     );
   const wantsBareHtml =
@@ -948,32 +1350,60 @@ function tryStripOrPlainPatch(
       norm
     );
 
-  // Caso 1: Somente texto puro (zero estilo, zero tags extras, zero fontes, zero botões)
+  // Caso 1: Somente texto puro — e se pedir cor/alinhamento/tamanho junto, aplica TUDO de uma vez!
   if (wantsOnlyText) {
     const plain = extractPlainTextFromHtml(files.singleHtml);
     const esc = escapeHtml(plain);
-    const singleHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapeHtml(plan.customTitle)}</title>\n</head>\n<body>\n${esc
+    const textPartRaw = raw.replace(/\b(?:no\s+)?fundo\s+(?:em\s+|de\s+|para\s+|pra\s+|pro\s+|cor\s+)?[^\s,.!?]+/gi, '');
+    const requestedTextCol = findRequestedColor(textPartRaw, normalizePt(textPartRaw));
+    const bgMatch = norm.match(/\b(?:fundo|background)\s+(?:em\s+|de\s+|para\s+|pra\s+|pro\s+|cor\s+)?(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon|escuro|claro)\b/);
+    const bgCol = bgMatch ? CANVAS_COLOR_MAP[bgMatch[1]] : null;
+    const bgHex = bgCol
+      ? (/\bbranc/.test(bgMatch![1]) ? '#ffffff' : /\bpret/.test(bgMatch![1]) ? '#09090b' : bgCol.darkBg)
+      : /\bescuro\b/.test(bgMatch?.[1] || '')
+        ? '#0f172a'
+        : '#ffffff';
+    const textHex = requestedTextCol ? requestedTextCol.main : (bgMatch && /\b(pret|escuro)/.test(bgMatch[1]) ? '#f8fafc' : '#000000');
+
+    const extraCssLines: string[] = [];
+    if (requestedTextCol || bgMatch) {
+      extraCssLines.push(`body { color: ${textHex} !important; background: ${bgHex} !important; }`);
+    }
+    if (/\b(centraliz|no\s+centro|no\s+meio)\b/.test(norm)) {
+      extraCssLines.push('body { text-align: center !important; }');
+    }
+    if (/\b(negrito|bold)\b/.test(norm)) {
+      extraCssLines.push('body { font-weight: 700 !important; }');
+    }
+    const styleBlock = extraCssLines.length ? `  <style>\n${extraCssLines.join('\n')}\n  </style>\n` : '';
+
+    const singleHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapeHtml(plan.customTitle)}</title>\n${styleBlock}</head>\n<body>\n${esc
       .split('\n')
       .map((l) => l)
       .join('<br />\n')}\n</body>\n</html>`;
     const indexHtml = singleHtml;
+    const colorSummary = requestedTextCol
+      ? ` com texto em **${requestedTextCol.label}**${bgMatch ? ` e fundo **${bgMatch[1]}**` : ''}`
+      : bgMatch
+        ? ` com fundo **${bgMatch[1]}**`
+        : '';
     const steps = makeSteps(
       'Conversão para somente texto',
-      `Removidos CSS, fontes, scripts, botões, ícones, bordas e sombras — restaram ${plain.split('\n').length} linha(s) de texto puro.`,
+      `Removidos CSS, fontes, scripts, botões, ícones, bordas e sombras — restaram ${plain.split('\n').length} linha(s) de texto${requestedTextCol ? ` em ${requestedTextCol.label}` : ''}.`,
       plan,
       t0
     );
     return {
-      reply: `Pronto! Removi todo o visual, fontes, CSS, scripts, bordas e botões de **"${plan.customTitle}"** e deixei **somente o texto puro** (${plain.split('\n').length} linha(s)).\n\nSe quiser voltar ao visual anterior, é só dizer **"desfaz"**!`,
-      files: { singleHtml, indexHtml, styleCss: '', scriptJs: '' },
+      reply: `Pronto! Deixei **"${plan.customTitle}"** com **somente o texto** (${plain.split('\n').length} linha(s))${colorSummary} — sem botões, sem ícones, sem bordas e sem scripts.\n\nSe quiser mudar a cor ou voltar atrás, é só pedir (ex.: *"muda a cor do texto para azul"* ou *"desfaz"*).`,
+      files: { singleHtml, indexHtml, styleCss: extraCssLines.join('\n'), scriptJs: '' },
       plan: {
         ...plan,
         includedModules: ['Somente texto puro'],
-        theme: { id: 'plain', name: 'Texto Puro', isDark: false, primary: '#000000', accent: '#000000', bg: '#ffffff', surface: '#ffffff', text: '#000000' },
+        theme: { id: 'plain', name: 'Texto Puro', isDark: false, primary: textHex, accent: textHex, bg: bgHex, surface: bgHex, text: textHex },
         thinkingSteps: steps,
       },
       thinkingSteps: steps,
-      quickReplies: ['Desfaz', 'Deixa bonito com tema escuro', 'Deixa em HTML puro com títulos'],
+      quickReplies: ['Muda a cor do texto para vermelho', 'Centraliza o texto', 'Fundo preto', 'Desfaz'],
     };
   }
 
@@ -997,7 +1427,7 @@ function tryStripOrPlainPatch(
         thinkingSteps: steps,
       },
       thinkingSteps: steps,
-      quickReplies: ['Somente texto', 'Desfaz', 'Aplica tema claro minimalista'],
+      quickReplies: ['Somente texto', 'Muda a cor do texto para vermelho', 'Desfaz'],
     };
   }
 
@@ -1007,7 +1437,8 @@ function tryStripOrPlainPatch(
   const noShadow = /\b(sem\s+sombra|tira\s+(?:a\s+|as\s+)?sombras?|sem\s+elevacao)\b/.test(norm);
   const noBorder = /\b(sem\s+borda|tira\s+(?:a\s+|as\s+)?bordas?|sem\s+contorno|sem\s+caixa)\b/.test(norm);
   const noAnim = /\b(sem\s+animacao|tira\s+(?:a\s+|as\s+)?animac|sem\s+movimento|sem\s+efeitos?)\b/.test(norm);
-  const noButton = /\b(sem\s+botao|sem\s+botoes|tira\s+(?:os?\s+)?bot[aoõ]es?|remove\s+(?:os?\s+)?bot[aoõ]es?)\b/.test(norm);
+  const isControlRemoval = /\b(controle|controles|dpad|joystick|movimento|setas?)\b/.test(norm);
+  const noButton = !isControlRemoval && /\b(sem\s+botao|sem\s+botoes|tira\s+(?:os?\s+)?bot[aoõ]es?|remove\s+(?:os?\s+)?bot[aoõ]es?)\b/.test(norm);
   const noMedia = /\b(sem\s+(?:imagem|imagens|icone|icones|svg|grafico|desenho)|tira\s+(?:as?\s+)?(?:imagem|imagens|icones|svg))\b/.test(norm);
   const noJs = /\b(sem\s+(?:js|javascript|script|interacao)|tira\s+(?:o\s+)?(?:js|javascript|script))\b/.test(norm);
 
@@ -1077,9 +1508,22 @@ export function trySmartLivePatch(
   plan: GenerationPlan,
   t0: number
 ): LivePatchResult | null {
-  // 0) Remoção radical / seletiva ("somente texto", "sem fonte", "sem css", "sem nada", "sem cor", etc.)
-  const stripResult = tryStripOrPlainPatch(norm, files, plan, t0);
+  // 0) Remoção radical / seletiva ("somente texto", "somente texto vermelho", "sem fonte", "sem css", etc.)
+  const stripResult = tryStripOrPlainPatch(raw, norm, files, plan, t0);
   if (stripResult) return stripResult;
+
+  // 0a) Compilador REAL de sistemas ("sistema de moedas/loja/login/ranking/conquistas/comentários/sorteio/senha")
+  //     e regras interativas Evento → Ação ("quando eu clicar no botão muda a cor, toca som e solta confete")
+  const compiledBehavior = tryCompileCustomBehaviorOrSystem(raw, norm, files, plan, t0);
+  if (compiledBehavior) return compiledBehavior;
+
+  // 0b) Controles de movimento na tela + posicionamento de botões em qualquer lugar da tela!
+  const controlResult = tryPatchGameControls(raw, norm, files, plan, t0);
+  if (controlResult) return controlResult;
+
+  // 0b) Cor do texto, fundo, alinhamento e tipografia (funciona em sites e até em páginas de texto puro!)
+  const textPatch = tryPatchTextAndTypography(raw, norm, files, plan, t0);
+  if (textPatch) return textPatch;
 
   // 0b) Patch REAL de cores para jogos canvas ("faz cor vermelha", "deixa o tiro vermelho", "fundo azul", etc.)
   const colorPatch = tryPatchGameColors(raw, norm, files, plan, t0);

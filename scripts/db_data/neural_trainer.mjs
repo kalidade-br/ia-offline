@@ -1,5 +1,6 @@
-// Treinador REAL de Rede Neural Profunda (3 camadas densas: 8192 → 384 → 192 → 26)
-// Total real de parâmetros treinados: 8192*384 + 384 + 384*192 + 192 + 192*26 + 26 = 3.224.474 (> 3,22 MILHÕES!)
+// Treinador REAL de Rede Neural Profunda (3 camadas densas: 32768 → 608 → 256 → 32)
+// Total real de parâmetros treinados: 32768*608 + 608 + 608*256 + 256 + 256*32 + 32 = 20.087.680 (> 20 MILHÕES!)
+// Otimização real: SGD com Momentum (0.85), Cosine Annealing LR, Label Smoothing (0.04), Feature Dropout (8%) e Best-Val Checkpoint!
 // Os pesos treinados são quantizados em Int8 simétrico (com escala Float32 por camada) e gravados
 // como BLOB binário compacto dentro do SQLite (.db.gz), carregados diretamente pelo navegador!
 
@@ -406,6 +407,89 @@ const RAW_TRAINING_GROUPS = {
     'sem imagem', 'sem svg', 'sem icone', 'sem javascript', 'sem js', 'tira o script',
     'deixa sem fonte sem nada', 'deixa sem fonte e sem cor', 'tira tudo',
   ],
+  CHAT_CONFIRM: [
+    'isso', 'isso mesmo', 'e isso', 'eh isso', 'sim', 'pode', 'pode ser',
+    'pode fazer', 'faz isso', 'bora', 'manda', 'manda ver', 'ok', 'okay',
+    'beleza', 'blz', 'fechou', 'claro', 'com certeza', 'exato', 'exatamente',
+    'aham', 'uhum', 'quero sim', 'concordo', 'confirmo', 'vai la', 'aplica',
+    'pode aplicar', 'pode mandar', 'certo', 'positivo', 'pode ir', 'manda bala',
+  ],
+  EDIT_CONTROLS_MOVEMENT: [
+    'conseguir movimentar no jogo', 'adiciona botoes de movimento', 'coloca botao para andar',
+    'adiciona controles na tela', 'coloca controle no canto inferior direito',
+    'coloca botao no canto inferior esquerdo', 'bota setas na tela', 'coloca wasd',
+    'adiciona joystick', 'coloca dpad', 'botoes de esquerda e direita embaixo',
+    'coloca botao de atirar na direita', 'coloca controles nas laterais',
+    'move os botoes para cima', 'move os controles para baixo', 'controles mobile',
+    'controles touch para celular', 'jogar com o dedo no celular', 'mover com mouse',
+    'adiciona botao de pular embaixo', 'coloca botao no topo', 'coloca botao no centro',
+    'quero mexer a nave no jogo de tiro', 'nao consigo movimentar no jogo',
+    'coloca direcional na tela', 'bota botoes pra andar', 'tira os botoes de movimento',
+  ],
+  EDIT_TEXT_COLOR_STYLE: [
+    'troca a cor do texto para vermelho', 'muda a cor do texto para azul',
+    'deixa somente o texto e troca a cor do texto para vermelho', 'so texto vermelho',
+    'texto branco no fundo preto', 'cor da letra verde', 'muda a cor das letras',
+    'pinta o texto de roxo', 'deixa o texto em amarelo', 'centraliza o texto',
+    'coloca o texto em negrito', 'texto em italico', 'texto sublinhado',
+    'aumenta o tamanho do texto', 'diminui o texto', 'texto em maiusculas',
+    'deixa a letra vermelha', 'muda o texto para preto', 'fundo preto com letra branca',
+    'texto rosa', 'texto laranja', 'texto ciano', 'alinha o texto no centro',
+  ],
+  EVENT_BEHAVIOR_RULE: [
+    'quando eu clicar no botao vai acontecer isso e aquilo',
+    'quando clicar no botao muda a cor para vermelho',
+    'quando eu clicar no botao aparece uma mensagem',
+    'quando clicar no botao toca um som e solta confete',
+    'quando apertar espaco treme a tela',
+    'quando apertar enter mostra um aviso',
+    'se eu clicar no botao soma 1 no contador',
+    'ao clicar no botao abre uma janela dizendo ola',
+    'depois de 5 segundos muda a cor do fundo',
+    'a cada 3 segundos troca a cor de fundo sozinho',
+    'quando passar o mouse no botao ele gira',
+    'quando der duplo clique solta confete',
+    'cria um botao sortear que quando clicar sorteia um numero de 1 a 100',
+    'quando eu clicar fala em voz alta bem vindo',
+    'quando clicar no botao vibra o celular',
+    'quando clicar esconde o botao',
+    'quando clicar zera o contador',
+    'quando clicar muda o texto do botao para clicado',
+    'quando eu clicar no botao alterna modo escuro e claro',
+    'quando clicar no botao abre o site https://exemplo.com',
+    'quando clicar copia o texto e mostra aviso',
+    'quero que quando eu clicar no botao mude a cor e toque um bipe',
+  ],
+  ADD_SYSTEM: [
+    'adiciona um sistema de login e cadastro',
+    'coloca sistema de login com senha',
+    'adiciona um sistema de moedas e loja',
+    'coloca sistema de economia e upgrades',
+    'adiciona sistema de ranking e recordes',
+    'coloca tabela de placar top 10',
+    'adiciona sistema de conquistas e medalhas',
+    'coloca barra de xp e niveis',
+    'adiciona sistema de comentarios com curtidas',
+    'coloca caixa de avaliacoes e feedback',
+    'adiciona sistema de sorteio de 1 a 100',
+    'coloca uma roleta ou dado aleatorio',
+    'protege com sistema de senha secreta',
+    'coloca bloqueio por senha area secreta',
+    'implementa sistema de conta offline',
+    'coloca uma loja com inventario e moedas',
+    'adiciona sistema de missoes no jogo',
+    'quero colocar um sistema novo no app',
+    'implementa sistema de recorde salvo no localstorage',
+    'adiciona sistema de senha 1234',
+  ],
+  MEMORY_RECALL: [
+    'o que voce lembra', 'qual e o meu nome', 'qual meu nome mesmo',
+    'lembra que meu nome e joao', 'lembra disso', 'o que eu disse antes',
+    'qual foi a ultima coisa que fizemos', 'voce lembra da conversa',
+    'resumo do que conversamos', 'esquece tudo', 'limpa a memoria',
+    'apaga a memoria', 'zera a memoria', 'qual o nome da minha namorada',
+    'lembra do meu projeto', 'o que voce sabe sobre mim',
+  ],
 };
 
 function mulberry32(seed) {
@@ -454,13 +538,18 @@ function buildAugmentedDataset(rng) {
         extras.push({ text: `quero ${raw}`, classIdx });
         extras.push({ text: `faz ${raw}`, classIdx });
         extras.push({ text: `cria ${raw}`, classIdx });
-      } else if (lbl === 'CHAT_NEGATION') {
+      } else if (lbl === 'CHAT_NEGATION' || lbl === 'CHAT_CONFIRM') {
+        extras.push({ text: `${raw}!`, classIdx });
+        extras.push({ text: `${raw}.`, classIdx });
+      } else if (lbl === 'EDIT_CONTROLS_MOVEMENT' || lbl === 'EDIT_TEXT_COLOR_STYLE' || lbl === 'EVENT_BEHAVIOR_RULE' || lbl === 'ADD_SYSTEM') {
+        extras.push({ text: `por favor ${raw}`, classIdx });
+        extras.push({ text: `quero que ${raw}`, classIdx });
         extras.push({ text: `${raw}!`, classIdx });
       }
     }
 
-    // Embaralha determinístico e separa ~15% para validação real (não vista no treino!)
-    const pool = [...items, ...extras.slice(0, Math.min(extras.length, 45))];
+    // Embaralha determinístico e separa ~14% para validação real (não vista no treino!)
+    const pool = [...items, ...extras.slice(0, Math.min(extras.length, 55))];
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       const tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
@@ -493,9 +582,9 @@ function quantizeInt8(f32) {
 }
 
 export function trainNeuralClassifier() {
-  const buckets = 8192;
-  const h1Size = 384;
-  const h2Size = 192;
+  const buckets = 32768;
+  const h1Size = 608;
+  const h2Size = 256;
 
   const rng = mulberry32(202612219);
   const { labels, train, val } = buildAugmentedDataset(rng);
@@ -515,6 +604,14 @@ export function trainNeuralClassifier() {
   const b2 = new Float32Array(h2Size);
   const W3 = new Float32Array(h2Size * numClasses);
   const b3 = new Float32Array(numClasses);
+
+  // Buffers de velocidade para Momentum (melhora convergência e acurácia de validação!)
+  const vW1 = new Float32Array(W1.length);
+  const vW2 = new Float32Array(W2.length);
+  const vW3 = new Float32Array(W3.length);
+  const vb1 = new Float32Array(b1.length);
+  const vb2 = new Float32Array(b2.length);
+  const vb3 = new Float32Array(b3.length);
 
   for (let i = 0; i < W1.length; i++) W1[i] = (rng() * 2 - 1) * bnd1;
   for (let i = 0; i < W2.length; i++) W2[i] = (rng() * 2 - 1) * bnd2;
@@ -566,12 +663,24 @@ export function trainNeuralClassifier() {
     return ok / Math.max(1, set.length);
   };
 
-  const epochs = 26;
+  const epochs = 24;
   let trainAcc = 0;
-  const weightDecay = 0.00014;
+  let bestValAcc = -1;
+  let bestSnapshot = null;
+  const lrMax = 0.055;
+  const lrMin = 0.004;
+  const momentum = 0.82;
+  const weightDecay = 0.00018;
+  const labelSmooth = 0.04;
+  const smoothOther = labelSmooth / numClasses;
+  const smoothTarget = 1 - labelSmooth + smoothOther;
+  const featDropProb = 0.08;
 
   for (let epoch = 0; epoch < epochs; epoch++) {
-    const lr = 0.095 * Math.pow(0.94, epoch);
+    // Cosine Annealing LR
+    const cos = 0.5 * (1 + Math.cos((Math.PI * epoch) / Math.max(1, epochs - 1)));
+    const lr = lrMin + (lrMax - lrMin) * cos;
+
     for (let i = trainSamples.length - 1; i > 0; i--) {
       const j = Math.floor(rng() * (i + 1));
       const tmp = trainSamples[i]; trainSamples[i] = trainSamples[j]; trainSamples[j] = tmp;
@@ -581,16 +690,20 @@ export function trainNeuralClassifier() {
     for (const s of trainSamples) {
       const { indices, values } = s.feat;
 
-      // Forward camada 1 (esparsa → densa 256, ReLU)
+      // Forward camada 1 esparsa com feature dropout leve (8%) durante treino
       for (let j = 0; j < h1Size; j++) h1[j] = b1[j];
+      const keepMask = new Uint8Array(indices.length);
+      const scaleDrop = 1 / (1 - featDropProb);
       for (let k = 0; k < indices.length; k++) {
-        const xv = values[k];
+        if (indices.length > 4 && rng() < featDropProb) continue;
+        keepMask[k] = 1;
+        const xv = values[k] * scaleDrop;
         const row = indices[k] * h1Size;
         for (let j = 0; j < h1Size; j++) h1[j] += xv * W1[row + j];
       }
       for (let j = 0; j < h1Size; j++) if (h1[j] < 0) h1[j] = 0;
 
-      // Forward camada 2 (256 → 128, ReLU)
+      // Forward camada 2
       for (let j = 0; j < h2Size; j++) {
         let sum = b2[j];
         for (let i = 0; i < h1Size; i++) {
@@ -600,7 +713,7 @@ export function trainNeuralClassifier() {
         h2[j] = sum > 0 ? sum : 0;
       }
 
-      // Forward camada 3 (128 → 16, Softmax)
+      // Forward camada 3 + Softmax estável
       let maxL = -Infinity;
       for (let c = 0; c < numClasses; c++) {
         let sum = b3[c];
@@ -624,66 +737,104 @@ export function trainNeuralClassifier() {
       }
       if (pred === s.classIdx) correct++;
 
-      // Backprop camada 3
+      // Backprop camada 3 (Momentum + Label Smoothing)
       for (let j = 0; j < h2Size; j++) dH2[j] = 0;
       for (let c = 0; c < numClasses; c++) {
-        const dL = probs[c] - (c === s.classIdx ? 1 : 0);
-        b3[c] -= lr * dL;
+        const target = c === s.classIdx ? smoothTarget : smoothOther;
+        const dL = probs[c] - target;
+        vb3[c] = momentum * vb3[c] + dL;
+        b3[c] -= lr * vb3[c];
         for (let j = 0; j < h2Size; j++) {
           const idx = j * numClasses + c;
           dH2[j] += dL * W3[idx];
           if (h2[j] !== 0) {
-            W3[idx] -= lr * (dL * h2[j] + weightDecay * W3[idx]);
+            const grad = dL * h2[j] + weightDecay * W3[idx];
+            vW3[idx] = momentum * vW3[idx] + grad;
+            W3[idx] -= lr * vW3[idx];
           }
         }
       }
 
-      // Backprop camada 2
+      // Backprop camada 2 (Momentum)
       for (let i = 0; i < h1Size; i++) dH1[i] = 0;
       for (let j = 0; j < h2Size; j++) {
         if (h2[j] <= 0) continue;
         const g = dH2[j];
-        b2[j] -= lr * g;
+        vb2[j] = momentum * vb2[j] + g;
+        b2[j] -= lr * vb2[j];
         for (let i = 0; i < h1Size; i++) {
           const idx = i * h2Size + j;
           dH1[i] += g * W2[idx];
           if (h1[i] !== 0) {
-            W2[idx] -= lr * (g * h1[i] + weightDecay * W2[idx]);
+            const grad = g * h1[i] + weightDecay * W2[idx];
+            vW2[idx] = momentum * vW2[idx] + grad;
+            W2[idx] -= lr * vW2[idx];
           }
         }
       }
 
-      // Backprop camada 1 (esparso — extremamente rápido!)
+      // Backprop camada 1 (esparso + Momentum)
       for (let j = 0; j < h1Size; j++) {
         if (h1[j] <= 0) dH1[j] = 0;
-        else b1[j] -= lr * dH1[j];
+        else {
+          vb1[j] = momentum * vb1[j] + dH1[j];
+          b1[j] -= lr * vb1[j];
+        }
       }
       for (let k = 0; k < indices.length; k++) {
-        const xv = values[k];
+        if (!keepMask[k]) continue;
+        const xv = values[k] * scaleDrop;
         const row = indices[k] * h1Size;
         for (let j = 0; j < h1Size; j++) {
           const g = dH1[j];
           if (g !== 0) {
             const idx = row + j;
-            W1[idx] -= lr * (g * xv + weightDecay * W1[idx]);
+            const grad = g * xv + weightDecay * W1[idx];
+            vW1[idx] = momentum * vW1[idx] + grad;
+            W1[idx] -= lr * vW1[idx];
           }
         }
       }
     }
     trainAcc = correct / trainSamples.length;
+    if (epoch >= 6 || epoch === epochs - 1) {
+      const curVal = evalSet(valSamples);
+      if (curVal > bestValAcc) {
+        bestValAcc = curVal;
+        bestSnapshot = {
+          valAcc: curVal,
+          trainAcc,
+          qW1: quantizeInt8(W1),
+          qW2: quantizeInt8(W2),
+          qW3: quantizeInt8(W3),
+          b1: b1.slice(),
+          b2: b2.slice(),
+          b3: b3.slice(),
+        };
+      }
+    }
   }
 
-  const valAcc = evalSet(valSamples);
-
-  const qW1 = quantizeInt8(W1);
-  const qW2 = quantizeInt8(W2);
-  const qW3 = quantizeInt8(W3);
+  const finalSnap = bestSnapshot || {
+    valAcc: evalSet(valSamples),
+    trainAcc,
+    qW1: quantizeInt8(W1),
+    qW2: quantizeInt8(W2),
+    qW3: quantizeInt8(W3),
+    b1,
+    b2,
+    b3,
+  };
+  const valAcc = finalSnap.valAcc;
+  const qW1 = finalSnap.qW1;
+  const qW2 = finalSnap.qW2;
+  const qW3 = finalSnap.qW3;
 
   const totalParams = W1.length + b1.length + W2.length + b2.length + W3.length + b3.length;
 
   return {
     config: {
-      architecture: `Deep-MLP-3Layer (${buckets}→${h1Size}→${h2Size}→${numClasses} · Int8)`,
+      architecture: `Deep-MLP-3Layer (${buckets}→${h1Size}→${h2Size}→${numClasses} · Int8 · Momentum+Cosine)`,
       buckets,
       h1Size,
       h2Size,
@@ -694,16 +845,16 @@ export function trainNeuralClassifier() {
       labels,
       epochs,
       sampleCount: trainSamples.length + valSamples.length,
-      trainAccuracy: Number((trainAcc * 100).toFixed(2)),
+      trainAccuracy: Number((finalSnap.trainAcc * 100).toFixed(2)),
       valAccuracy: Number((valAcc * 100).toFixed(2)),
     },
     weights: {
       W1: qW1.q,
-      b1,
+      b1: finalSnap.b1,
       W2: qW2.q,
-      b2,
+      b2: finalSnap.b2,
       W3: qW3.q,
-      b3,
+      b3: finalSnap.b3,
     },
     samples: [...trainSamples, ...valSamples].map((s) => [labels[s.classIdx], s.text]),
   };

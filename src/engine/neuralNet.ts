@@ -170,7 +170,7 @@ class LocalNeuralNetwork {
         return false;
       }
 
-      this.architecture = cfg.get('architecture') || 'Deep-MLP-3Layer (8192→384→192→26 · Int8)';
+      this.architecture = cfg.get('architecture') || 'Deep-MLP-3Layer (32768→608→256→32 · Int8 · Momentum+Cosine)';
       this.buckets = buckets;
       this.h1Size = h1Size;
       this.h2Size = h2Size;

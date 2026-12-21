@@ -18,6 +18,7 @@ import {
   injectFeatureModulesIntoFiles,
   parsePortugueseSentence,
 } from './ptWordParser';
+import { buildThreeJsGame, detectThreeGamePreset } from './threeGameBuilder';
 
 interface LexiconRow {
   word: string;
@@ -635,6 +636,11 @@ export function synthesizeApplication(
   let effectiveMode: OutputMode = mode;
   if (tokens.some((t) => t.intent === 'FMT_SEPARATED')) effectiveMode = 'separated';
   else if (tokens.some((t) => t.intent === 'FMT_SINGLE')) effectiveMode = 'single';
+
+  const threePreset = detectThreeGamePreset(prompt);
+  if (threePreset) {
+    return buildThreeJsGame(prompt, threePreset, effectiveMode);
+  }
 
   let explicitTheme: GenerationPlan['theme'] | null = null;
   for (const t of tokens) {

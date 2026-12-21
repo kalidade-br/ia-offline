@@ -69,9 +69,236 @@ function makeSteps(action: string, detail: string, plan: GenerationPlan, t0: num
 
 function isGamePlan(plan: GenerationPlan): boolean {
   const haystack = `${plan.blueprintId} ${plan.customTitle}`.replace(/_/g, ' ');
-  return /\b(dino|snake|cobrinha|flappy|pong|breakout|space|invaders|2048|hangman|forca|mines|minesweeper|campo|memory|memoria|tictactoe|tic\s*tac\s*toe|velha|rps|jokenpo|tiro|nave|shooter)\b/i.test(
+  return /\b(dino|snake|cobrinha|flappy|pong|breakout|space|invaders|2048|hangman|forca|mines|minesweeper|campo|memory|memoria|tictactoe|tic\s*tac\s*toe|velha|rps|jokenpo|tiro|nave|shooter|three|3d|corrida|arena|aventura)\b/i.test(
     haystack
   );
+}
+
+function is3DPlan(plan: GenerationPlan, files: GeneratedFiles): boolean {
+  return (
+    plan.blueprintId.startsWith('three_') ||
+    files.scriptJs.includes('FORJA_3D_STATE') ||
+    files.singleHtml.includes('FORJA_3D_STATE')
+  );
+}
+
+function readThreeCfg(js: string): Record<string, unknown> | null {
+  const m = js.match(/window\.__FORJA3D__\s*=\s*(\{[\s\S]*?\})\s*;/);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[1]) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+function writeThreeCfg(files: GeneratedFiles, nextCfg: Record<string, unknown>): GeneratedFiles {
+  const serialized = `window.__FORJA3D__ = ${JSON.stringify(nextCfg, null, 2)};`;
+  const patch = (src: string) =>
+    src.replace(/window\.__FORJA3D__\s*=\s*\{[\s\S]*?\}\s*;/, serialized);
+  return {
+    ...files,
+    scriptJs: patch(files.scriptJs),
+    singleHtml: patch(files.singleHtml),
+  };
+}
+
+function tryPatch3DGame(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  if (!is3DPlan(plan, files)) return null;
+  const cfg = readThreeCfg(files.scriptJs) || readThreeCfg(files.singleHtml);
+  if (!cfg) return null;
+
+  const next: Record<string, unknown> = { ...cfg };
+  const changes: string[] = [];
+
+  // 1. Iluminação / clima / céu (noite, neon, dia, pôr do sol)
+  if (/\b(neon|cyberpunk|futurista)\b/.test(norm)) {
+    next.lighting = 'neon';
+    next.skyColor = '#090218';
+    next.fogColor = '#1e0b3a';
+    next.groundColor = '#110628';
+    next.accentColor = '#00f5d4';
+    changes.push('clima/iluminação → **Neon 3D**');
+  } else if (/\b(noite|noturn[ao]|escuro|escura|dark)\b/.test(norm) && !/\b(fundo|chao|carro|nave|jogador|personagem|tiro)\b/.test(norm)) {
+    next.lighting = 'night';
+    next.skyColor = '#070d1f';
+    next.fogColor = '#0f172a';
+    next.groundColor = '#1e293b';
+    changes.push('clima/iluminação → **Noite 3D**');
+  } else if (/\b(por\s+do\s+sol|sunset|entardecer|tarde)\b/.test(norm)) {
+    next.lighting = 'sunset';
+    next.skyColor = '#fb923c';
+    next.fogColor = '#fed7aa';
+    next.groundColor = '#44403c';
+    changes.push('clima/iluminação → **Pôr do Sol 3D**');
+  } else if (/\b(de\s+dia|modo\s+dia|ensolarado|manha|claro)\b/.test(norm)) {
+    next.lighting = 'day';
+    next.skyColor = '#7dd3fc';
+    next.fogColor = '#bae6fd';
+    next.groundColor = next.preset === 'three_runner' ? '#334155' : '#4ade80';
+    changes.push('clima/iluminação → **Dia ensolarado**');
+  }
+
+  // 2. Câmera (primeira pessoa, terceira pessoa, visão de cima)
+  if (/\b(primeira\s+pessoa|1a?\s*pessoa|fps|cockpit)\b/.test(norm)) {
+    next.cameraMode = 'first';
+    changes.push('câmera → **primeira pessoa (1ª)**');
+  } else if (/\b(visao\s+de\s+cima|de\s+cima|top\s*down|aerea|topo)\b/.test(norm)) {
+    next.cameraMode = 'top';
+    changes.push('câmera → **visão de cima (aérea)**');
+  } else if (/\b(terceira\s+pessoa|3a?\s*pessoa|atras|chase)\b/.test(norm)) {
+    next.cameraMode = 'chase';
+    changes.push('câmera → **terceira pessoa (3ª)**');
+  }
+
+  // 3. Partículas 3D (chuva, neve, estrelas, sem partículas)
+  if (/\b(tira|remove|sem)\s+(a\s+)?(chuva|neve|estrelas?|particulas?)\b/.test(norm)) {
+    next.fx = 'none';
+    changes.push('partículas → **desativadas**');
+  } else if (/\bchuva\b/.test(norm)) {
+    next.fx = 'rain';
+    changes.push('efeito 3D → **chuva**');
+  } else if (/\bneve\b/.test(norm)) {
+    next.fx = 'snow';
+    changes.push('efeito 3D → **neve**');
+  } else if (/\bestrelas?\b/.test(norm)) {
+    next.fx = 'stars';
+    changes.push('efeito 3D → **estrelas**');
+  }
+
+  // 4. Cores (carro/nave/player, céu/fundo, chão, obstáculos/inimigos, tiro/laser)
+  const col = findRequestedColor(raw, norm);
+  if (col) {
+    if (/\b(ceu|fundo|sky|ambiente)\b/.test(norm)) {
+      next.skyColor = col.darkBg;
+      next.fogColor = col.darkBg;
+      changes.push(`céu/fundo → **${col.label}**`);
+    } else if (/\b(chao|pista|terreno|grama|rua|estrada)\b/.test(norm)) {
+      next.groundColor = col.main;
+      changes.push(`chão/pista → **${col.label}**`);
+    } else if (/\b(obstaculo|obstaculos|inimigo|inimigos|bloco|blocos|drone|drones|alien|aliens)\b/.test(norm)) {
+      next.obstacleColor = col.main;
+      changes.push(`obstáculos/inimigos → **${col.label}**`);
+    } else if (/\b(tiro|tiros|laser|lasers|bala|balas)\b/.test(norm)) {
+      next.bulletColor = col.main;
+      changes.push(`tiros/lasers → **${col.label}**`);
+    } else if (/\b(moeda|moedas|cristal|cristais|brilho|detalhe|accent)\b/.test(norm)) {
+      next.accentColor = col.main;
+      changes.push(`destaque/moedas → **${col.label}**`);
+    } else {
+      next.playerColor = col.main;
+      changes.push(`cor do jogador (carro/nave/personagem) → **${col.label}**`);
+    }
+  }
+
+  // 5. Velocidade
+  if (/\b(mais\s+rapido|aumenta\s+.*velocidade|acelera|turbo|veloz)\b/.test(norm)) {
+    const cur = typeof next.speed === 'number' ? next.speed : 1;
+    next.speed = Number(Math.min(3.0, cur + 0.45).toFixed(2));
+    changes.push(`velocidade → **${next.speed}x**`);
+  } else if (/\b(mais\s+lento|mais\s+devagar|diminui\s+.*velocidade|devagar|calmo)\b/.test(norm)) {
+    const cur = typeof next.speed === 'number' ? next.speed : 1;
+    next.speed = Number(Math.max(0.4, cur - 0.35).toFixed(2));
+    changes.push(`velocidade → **${next.speed}x**`);
+  }
+
+  // 6. Pulo / gravidade
+  if (/\b(pulo\s+mais\s+alto|pula\s+mais\s+alto|gravidade\s+baixa|lua|flutua)\b/.test(norm)) {
+    next.jumpForce = 14.5;
+    next.gravity = 16;
+    changes.push('física → **pulo mais alto / gravidade baixa**');
+  } else if (/\b(gravidade\s+normal|pulo\s+normal)\b/.test(norm)) {
+    next.jumpForce = 10.5;
+    next.gravity = 24;
+    changes.push('física → **gravidade normal**');
+  }
+
+  // 7. Chefe (boss), inimigos, tiro automático, vidas/imortal, neblina
+  if (/\b(tira|remove|sem)\s+(o\s+)?(chefe|boss|chefao)\b/.test(norm)) {
+    next.bossActive = false;
+    changes.push('chefe (boss) → **removido**');
+  } else if (/\b(chefe|boss|chefao)\b/.test(norm)) {
+    next.bossActive = true;
+    changes.push('chefe (boss) → **ativado com barra de vida**');
+  }
+
+  const exactEnemies = norm.match(/\b(\d{1,2})\s*(?:inimigos?|obstaculos?|aliens?|drones?)\b/);
+  if (exactEnemies) {
+    const n = Math.max(2, Math.min(40, Number(exactEnemies[1])));
+    next.enemyCount = n;
+    changes.push(`quantidade de inimigos/obstáculos → **${n}**`);
+  } else if (/\b(mais\s+inimigos?|mais\s+obstaculos?|mais\s+dificil|mais\s+aliens?)\b/.test(norm)) {
+    const cur = typeof next.enemyCount === 'number' ? next.enemyCount : 6;
+    next.enemyCount = Math.min(40, cur + 6);
+    changes.push(`quantidade de inimigos/obstáculos → **${next.enemyCount}**`);
+  }
+
+  if (/\b(auto\s*tiro|tiro\s+automatico|tiro\s+rapido)\b/.test(norm)) {
+    next.autoFire = true;
+    changes.push('auto-tiro contínuo → **ativado**');
+  }
+
+  if (/\b(imortal|invencivel|nao\s+morre|vida\s+infinita)\b/.test(norm)) {
+    next.immortal = true;
+    next.lives = 99;
+    changes.push('modo **imortal (∞ vidas)** ativado');
+  } else {
+    const livesMatch = norm.match(/\b(\d{1,2})\s*vidas?\b/);
+    if (livesMatch) {
+      next.immortal = false;
+      next.lives = Math.max(1, Math.min(99, Number(livesMatch[1])));
+      changes.push(`vidas → **${next.lives}**`);
+    }
+  }
+
+  if (/\b(sem\s+neblina|tira\s+a?\s*neblina|sem\s+nevoa)\b/.test(norm)) {
+    next.fogDensity = 0.001;
+    changes.push('neblina → **mínima**');
+  } else if (/\b(mais\s+neblina|nevoa\s+forte|neblina|nevoa)\b/.test(norm)) {
+    next.fogDensity = 0.038;
+    changes.push('neblina → **intensa**');
+  }
+
+  if (/\b(sem\s+som|tira\s+o\s+som|muta|mudo)\b/.test(norm)) {
+    next.soundEnabled = false;
+    changes.push('som → **desativado**');
+  } else if (/\b(ativa\s+o\s+som|com\s+som|liga\s+o\s+som)\b/.test(norm)) {
+    next.soundEnabled = true;
+    changes.push('som → **ativado**');
+  }
+
+  if (changes.length === 0) return null;
+
+  let nextFiles = writeThreeCfg(files, next);
+  if (typeof next.skyColor === 'string') {
+    nextFiles = applyCssToBoth(nextFiles, `:root { --bg: ${next.skyColor}; --primary: ${String(next.playerColor || '#3b82f6')}; --accent: ${String(next.accentColor || '#facc15')}; }`);
+  }
+
+  const steps = makeSteps('Edição ao vivo 3D (Three.js)', `Atualizado window.__FORJA3D__: ${changes.join('; ')}.`, plan, t0);
+  return {
+    reply: `Atualizei **"${plan.customTitle}"** em tempo real:\n- ${changes.join('\n- ')}\n\nQuer mudar mais algum detalhe da cena 3D (câmera, clima, cores, chuva/neve, velocidade, boss ou botões na tela)?`,
+    files: nextFiles,
+    plan: {
+      ...plan,
+      theme: {
+        ...plan.theme,
+        primary: String(next.playerColor || plan.theme.primary),
+        accent: String(next.accentColor || plan.theme.accent),
+        bg: String(next.skyColor || plan.theme.bg),
+        isDark: next.lighting === 'night' || next.lighting === 'neon',
+      },
+      withSound: Boolean(next.soundEnabled),
+      thinkingSteps: steps,
+    },
+    thinkingSteps: steps,
+    quickReplies: ['Câmera em primeira pessoa', 'Deixa de noite com neon', 'Coloca chuva', 'Mais rápido'],
+  };
 }
 
 function isShooterPlan(plan: GenerationPlan, files: GeneratedFiles): boolean {
@@ -1520,6 +1747,10 @@ export function trySmartLivePatch(
   // 0b) Controles de movimento na tela + posicionamento de botões em qualquer lugar da tela!
   const controlResult = tryPatchGameControls(raw, norm, files, plan, t0);
   if (controlResult) return controlResult;
+
+  // 0b-3D) Patch REAL ao vivo para jogos 3D (Three.js / window.__FORJA3D__)
+  const threePatch = tryPatch3DGame(raw, norm, files, plan, t0);
+  if (threePatch) return threePatch;
 
   // 0b) Cor do texto, fundo, alinhamento e tipografia (funciona em sites e até em páginas de texto puro!)
   const textPatch = tryPatchTextAndTypography(raw, norm, files, plan, t0);

@@ -570,8 +570,8 @@ async function main() {
   insExtraVocab.free();
   insExtraLex.free();
 
-  // Treina e salva uma Rede Neural Profunda REAL (3 camadas: 32768 → 608 → 256 → 32, >20M parâmetros, Int8 + Momentum + Cosine!)
-  console.log('Treinando rede neural profunda local (20M+ parâmetros, Momentum + Cosine LR + Best-Val)...');
+  // Treina e salva uma Rede Neural Profunda REAL (3 camadas: 32768 → 768 → 256 → 34, >25M parâmetros, Int8 + Momentum + Cosine!)
+  console.log('Treinando rede neural profunda local (25M+ parâmetros, 3D Three.js + conversa variada)...');
   const nn = trainNeuralClassifier();
   console.log(
     `Rede neural treinada: ${nn.config.totalParams.toLocaleString('pt-BR')} parâmetros · ${nn.config.sampleCount} exemplos · ${nn.config.numClasses} classes · treino: ${nn.config.trainAccuracy}% · validação (não vista): ${nn.config.valAccuracy}%`
@@ -994,8 +994,8 @@ async function main() {
   }
   insWc.free();
 
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 20M+ Momentum WordGraph')");
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v8-wordgraph-20m')");
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 25M+ 3D Conversacional')");
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v9-threejs-chat-25m')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('language', 'pt-BR')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('built_at', ?)", [new Date().toISOString()]);
 

@@ -194,13 +194,25 @@ export function buildIntelligentFallback(
     };
   }
 
+  const is3DActive = Boolean(
+    activePlan &&
+      (activePlan.blueprintId.startsWith('three_') || /\b(3d|three\.?js)\b/i.test(activeHaystack))
+  );
   const isShooterActive = Boolean(
     activePlan && /\b(space\s*invaders|defesa\s+espacial|tiro|shooter)\b/i.test(activeHaystack)
   );
 
   // Se existe um JOGO aberto — responde de forma natural e direta sobre o jogo!
-  if (isGameActive && activePlan) {
-    const reply = isShooterActive
+  if ((isGameActive || is3DActive) && activePlan) {
+    const reply = is3DActive
+      ? pickFreshReply(
+          [
+            `${namePrefix}tô com **"${activePlan.customTitle}"** aberto em **Three.js 3D**. Posso mudar o **clima/luz** (noite neon, dia, pôr do sol), **câmera** (1ª pessoa, 3ª pessoa, de cima), **cores**, **velocidade**, **chuva/neve/estrelas**, **boss**, **mais inimigos** ou **botões de movimento na tela**!`,
+            `${namePrefix}mantenho seu jogo 3D **"${activePlan.customTitle}"** intacto. Quer ajustar câmera, iluminação, cor do jogador/chão/céu, velocidade, gravidade/pulo ou adicionar chefe (boss)?`,
+          ],
+          recentReplies
+        )
+      : isShooterActive
       ? pickFreshReply(
           [
             `${namePrefix}mantenho **"${activePlan.customTitle}"** aberto sem apagar nada. Você pode me pedir direto, por exemplo: **botões de movimento embaixo** (ou no canto que quiser), **cor do tiro/fundo**, **tiro duplo/triplo**, **tiro rápido**, **mais inimigos**, **chefe (boss)** ou **vidas/escudo**!`,
@@ -217,11 +229,13 @@ export function buildIntelligentFallback(
         );
     return {
       reply,
-      quickReplies: isShooterActive
+      quickReplies: is3DActive
+        ? ['Deixa de noite com neon', 'Câmera em primeira pessoa', 'Coloca chuva', 'Coloca chefe (boss)']
+        : isShooterActive
         ? ['Adiciona botões de movimento embaixo', 'Tiro vermelho', 'Tiro duplo', 'Coloca chefe (boss)']
         : ['Adiciona botões de movimento embaixo', 'Coloca final de chegada', 'Coloca 3 vidas', 'Adiciona botão de pausa'],
       thinkingSteps: [
-        { step: 1, title: 'Análise contextual (jogo ativo)', detail: `Jogo ativo: "${activePlan.customTitle}". Neural: ${nnTopLabel || 'n/a'} (${(nnProb * 100).toFixed(1)}%). ${elapsed} ms.` },
+        { step: 1, title: is3DActive ? 'Análise contextual (jogo 3D ativo)' : 'Análise contextual (jogo ativo)', detail: `Jogo ativo: "${activePlan.customTitle}". Neural: ${nnTopLabel || 'n/a'} (${(nnProb * 100).toFixed(1)}%). ${elapsed} ms.` },
       ],
     };
   }

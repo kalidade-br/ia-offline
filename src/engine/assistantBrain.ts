@@ -675,7 +675,7 @@ export function routeUserMessage(
   const buildFillerPattern =
     '(?:\\s+(?:ai|ae|aqui|logo|rapido|pra\\s+mim|para\\s+mim|por\\s+favor|pfv|pf|um|uma|o|a|meu|minha|outro|outra|novo|nova|simples|basico|basica|legal|top|bonito|bonita|completo|completa|inteiro|inteira))*';
   const buildTargetPattern =
-    '(?:site|web\\s*site|app|aplicativo|aplicacao|jogo|game|joguinho|pagina|page|landing|calculadora|painel|dashboard|tela|hello|contador|relogio|cronometro|blog|loja|e-?commerce|cardapio|menu|quiz|piano|bateria|portal|sistema|kanban|lista|tarefas|timer|pomodoro|conversor|paleta|desenho|paint|campo|forca|velha|memoria|snake|cobrinha|dino|dinossauro|flappy|pong|breakout|space|2048|jokenpo|tabuada|flashcards|habitos|curriculo|portfolio|bio|login|cadastro|links?|agenda|clinica|pizzaria|hamburgueria|padaria|cafeteria|cafe|academia|oficina|pet|imobiliaria|restaurante|barbearia|salao|escola|curso|receitas|viagens|musica|podcast|dentista|floricultura|artes|eventos|noticias|forum|galeria|catalogo|orcamento|recibo|fatura|planilha|mapa|radar|calendario|notas?|bloco)\\b';
+    '(?:3d|three\\.?\\s*js|webgl|cena\\s+3d|site|web\\s*site|app|aplicativo|aplicacao|jogo|game|joguinho|pagina|page|landing|calculadora|painel|dashboard|tela|hello|contador|relogio|cronometro|blog|loja|e-?commerce|cardapio|menu|quiz|piano|bateria|portal|sistema|kanban|lista|tarefas|timer|pomodoro|conversor|paleta|desenho|paint|campo|forca|velha|memoria|snake|cobrinha|dino|dinossauro|flappy|pong|breakout|space|2048|jokenpo|tabuada|flashcards|habitos|curriculo|portfolio|bio|login|cadastro|links?|agenda|clinica|pizzaria|hamburgueria|padaria|cafeteria|cafe|academia|oficina|pet|imobiliaria|restaurante|barbearia|salao|escola|curso|receitas|viagens|musica|podcast|dentista|floricultura|artes|eventos|noticias|forum|galeria|catalogo|orcamento|recibo|fatura|planilha|mapa|radar|calendario|notas?|bloco)\\b';
 
   const buildFullRx = new RegExp(`^${buildVerbPattern}${buildFillerPattern}\\s+${buildTargetPattern}`);
 
@@ -762,7 +762,7 @@ export function routeUserMessage(
     /\b(outro|outra|novo|nova|diferente|comeca(?:r)?\s+do\s+zero|zero|troca\s+(?:de\s+)?(?:jogo|site|app)|em\s+vez\s+disso)\b/.test(
       norm
     ) ||
-    /\b(?:faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar)\s+(?:um|uma|o|a)?\s*(?:jogo\s+(?:do|da|de)|site\s+(?:de|para|sobre)|hello\s*world|calculadora|painel\s+financeiro|tela\s+de\s+login|dino|snake|cobrinha|flappy|pong|breakout|campo\s+minado|2048|velha|forca|memoria|pomodoro|kanban|relogio|contador|cardapio|pizzaria|hamburgueria|barbearia|academia|cafeteria|pet\s*shop)\b/.test(
+    /\b(?:faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar)\s+(?:um|uma|o|a)?\s*(?:jogo\s+(?:do|da|de|3d)|cena\s+3d|three\.?\s*js|site\s+(?:de|para|sobre)|hello\s*world|calculadora|painel\s+financeiro|tela\s+de\s+login|dino|snake|cobrinha|flappy|pong|breakout|campo\s+minado|2048|velha|forca|memoria|pomodoro|kanban|relogio|contador|cardapio|pizzaria|hamburgueria|barbearia|academia|cafeteria|pet\s*shop)\b/.test(
       norm
     );
 
@@ -904,18 +904,13 @@ export function routeUserMessage(
     });
   }
 
-  // 6. Dicionário erudito / palavras raras (pt_dictionary) + vocabulário completo IME-USP (pt_vocab)
-  const dictHit = tryLookupDictionary(db, trimmed, norm, t0);
-  if (dictHit && dictHit.type !== 'build') {
-    return finalizeOutcome({ ...dictHit, thinkingSteps: withNn(dictHit.thinkingSteps) });
-  }
-
   // 7. Perguntas sobre a rede neural / parâmetros / funcionamento interno ou "por que você fez isso?"
   if (/\b(rede\s+neural|redes\s+neurais|machine\s+learning|como\s+voce\s+pensa|como\s+vc\s+pensa|mlp|pesos\s+neurais|treinad[ao]|quantos\s+parametros|parametros)\b/.test(norm)) {
     const st = db.getStats();
+    const wcCount = db.queryRows<{ c: number }>('SELECT COUNT(*) as c FROM word_connections')[0]?.c || 0;
     return finalizeOutcome({
       type: 'chat',
-      reply: `Rodo uma **rede neural profunda real de 3 camadas** direto no seu navegador, com pesos quantizados em Int8 dentro do \`forjadb_pt.db.gz\`:\n- **Arquitetura**: ${nn ? nn.architecture : 'Deep-MLP-3Layer (8192→384→192→26 · Int8)'}\n- **Parâmetros reais treinados**: **${st.nnTotalParams.toLocaleString('pt-BR')} parâmetros** (> 3,22 milhões!)\n- **Treino e validação**: ${st.nnExamplesCount} exemplos em 26 classes (treino: **${st.nnAccuracy}%** · validação não vista: **${st.nnValAccuracy || st.nnAccuracy}%**)\n- **Grafo semântico de palavras**: **7.766 conexões** entre palavras, sinônimos, estilos, domínios e mecânicas de jogo\n- **Memória ativa desta conversa**: **${nextMemory.facts.length} fato(s)** · **${nextMemory.preferences.length} preferência(s)** · **${nextMemory.actions.length} ação(ões)** salvas\n- **Vocabulário completo (IME-USP)**: **${st.vocabCount.toLocaleString('pt-BR')} palavras** + ${st.colloquialCount} gírias/abreviações/typos + ${st.intentSynonymsCount} sinônimos de intenção + ${st.dictionaryCount} definições eruditas\nCada mensagem passa por memória da conversa, correção ortográfica, grafo de palavras, auditoria do código aberto, briefing sem suposições e inferência neural antes de responder.`,
+      reply: `Rodo uma **rede neural profunda real de 3 camadas** direto no seu navegador, com pesos quantizados em Int8 dentro do \`forjadb_pt.db.gz\`:\n- **Arquitetura**: ${nn ? nn.architecture : 'Deep-MLP-3Layer (32768→768→256→34 · Int8)'}\n- **Parâmetros reais treinados**: **${st.nnTotalParams.toLocaleString('pt-BR')} parâmetros**\n- **Treino e validação**: ${st.nnExamplesCount} exemplos (treino: **${st.nnAccuracy}%** · validação não vista: **${st.nnValAccuracy || st.nnAccuracy}%**)\n- **Grafo semântico de palavras**: **${wcCount.toLocaleString('pt-BR')} conexões** entre palavras, sinônimos, estilos, domínios e mecânicas de jogo\n- **Memória ativa desta conversa**: **${nextMemory.facts.length} fato(s)** · **${nextMemory.preferences.length} preferência(s)** · **${nextMemory.actions.length} ação(ões)** salvas\n- **Vocabulário completo (IME-USP)**: **${st.vocabCount.toLocaleString('pt-BR')} palavras** + ${st.colloquialCount} gírias/abreviações/typos + ${st.intentSynonymsCount} sinônimos de intenção + ${st.dictionaryCount} definições eruditas\nCada mensagem passa por memória da conversa, correção ortográfica, grafo de palavras, auditoria do código aberto, briefing sem suposições e inferência neural antes de responder.`,
       thinkingSteps: withNn([
         { step: 1, title: 'Inspeção do modelo neural profundo', detail: `Metadados reais lidos de nn_config/nn_weights em ${Math.max(1, Math.round(performance.now() - t0))} ms.` },
       ]),
@@ -943,7 +938,7 @@ export function routeUserMessage(
     return finalizeOutcome({
       type: 'chat',
       reply: `${greet}Anotado: ${rememberedText}.\nPode continuar conversando ou me dizer o que quer criar — vou lembrar disso durante toda a conversa!`,
-      quickReplies: ['O que você lembra?', 'Quero um site', 'Faz jogo do dino'],
+      quickReplies: ['O que você lembra?', 'Quero um site', 'Faz jogo 3D com Three.js'],
       thinkingSteps: withNn([
         {
           step: 1,
@@ -955,9 +950,17 @@ export function routeUserMessage(
   }
 
   // 8b. Conversa natural (chat_intents com ANTI-REPETIÇÃO!) e base técnica (pt_knowledge)
-  const chatMatch = tryHandleConversation(db, trimmed, norm, activePlan, t0, recentReplies);
+  //     Roda ANTES do dicionário para que saudações/palavras de uma só palavra ("salve", "beleza", "valeu", "tchau")
+  //     respondam como conversa humana em vez de "essa palavra existe no vocabulário"!
+  const chatMatch = tryHandleConversation(db, trimmed, norm, activePlan, t0, recentReplies, nextMemory);
   if (chatMatch && chatMatch.type !== 'build') {
     return finalizeOutcome({ ...chatMatch, thinkingSteps: withNn(chatMatch.thinkingSteps) });
+  }
+
+  // 8c. Dicionário erudito / palavras raras (pt_dictionary) + vocabulário completo IME-USP (pt_vocab)
+  const dictHit = tryLookupDictionary(db, trimmed, norm, t0);
+  if (dictHit && dictHit.type !== 'build') {
+    return finalizeOutcome({ ...dictHit, thinkingSteps: withNn(dictHit.thinkingSteps) });
   }
 
   // 9. Classificação neural de negação com confiança média/alta
@@ -1420,7 +1423,8 @@ function tryHandleConversation(
   norm: string,
   activePlan: GenerationPlan | null,
   t0: number,
-  recentReplies: string[] = []
+  recentReplies: string[] = [],
+  memory: ConversationMemory | null = null
 ): RawBrainOutcome | null {
   // Pergunta contextual sobre o app aberto
   if (activePlan && /\b(qual\s+(o\s+)?(app|site|jogo|projeto)\s+aberto|o\s+que\s+ta\s+aberto|o\s+que\s+esta\s+aberto)\b/.test(norm)) {
@@ -1442,6 +1446,7 @@ function tryHandleConversation(
   }
 
   const wordCount = norm.split(/\s+/).filter(Boolean).length;
+  const userName = memory?.facts.find((f) => f.key === 'user_name')?.value;
 
   for (const row of intents) {
     const alts = row.patterns.split('|').map((p) => normalizePt(p)).filter(Boolean);
@@ -1455,10 +1460,13 @@ function tryHandleConversation(
     if ((row.intent_key === 'saudacao_bom_dia' || row.intent_key === 'saudacao_boa_noite' || row.intent_key === 'saudacao_boa_tarde') && /\b(site|pagina|app|jogo|cartao)\b/.test(norm)) {
       continue;
     }
-    if (row.intent_key === 'saudacao_oi' && wordCount > 4 && /\b(site|app|jogo|calculadora|hello|html)\b/.test(norm)) {
+    if ((row.intent_key === 'saudacao_oi' || row.intent_key === 'ta_ai') && wordCount > 4 && /\b(site|app|jogo|calculadora|hello|html|3d|three)\b/.test(norm)) {
       continue;
     }
     if (row.intent_key === 'saudacao_oi' && /\b(hello\s*worl?d)\b/.test(norm)) {
+      continue;
+    }
+    if (row.intent_key === 'fala_de_jogos_3d' && /\b(faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar)\b/.test(norm) && !raw.includes('?')) {
       continue;
     }
 
@@ -1470,7 +1478,7 @@ function tryHandleConversation(
     }
     if (!answers.length) continue;
 
-    let reply = pickFreshReply(answers, recentReplies) || answers[raw.length % answers.length];
+    let reply = pickFreshReply(answers, recentReplies) || answers[(Date.now() + raw.length) % answers.length];
     if (reply === 'DYNAMIC_CLOCK') {
       const now = new Date();
       reply = `Agora são ${now.toLocaleTimeString('pt-BR')} de ${now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.`;
@@ -1478,6 +1486,8 @@ function tryHandleConversation(
       const st = db.getStats();
       const mb = (st.fileSizeBytes / (1024 * 1024)).toFixed(2);
       reply = `O banco local está com **${mb} MB** em memória (**forjadb_pt.db.gz**) e reúne: **${st.nnTotalParams.toLocaleString('pt-BR')} parâmetros reais na rede neural profunda** (${st.nnAccuracy}% treino / ${st.nnValAccuracy}% validação), **${st.vocabCount.toLocaleString('pt-BR')} palavras reais do português brasileiro (IME-USP)**, **${st.lemmaCount.toLocaleString('pt-BR')} análises morfológicas**, **${st.semanticCount} regras semânticas palavra por palavra**, **${st.colloquialCount} gírias/abreviações/typos**, **${st.intentSynonymsCount} sinônimos de intenção**, **${st.featureModulesCount} módulos HTML/CSS/JS injetáveis**, ${st.dictionaryCount} palavras raras, ${st.domainsCount} domínios de sites, ${st.blueprintsCount} apps/jogos e ${st.variantsCount + st.domainVariantsCount} páginas HTML pré-compiladas.`;
+    } else if (userName && row.intent_key.startsWith('saudacao_') && !reply.toLowerCase().includes(userName.toLowerCase())) {
+      reply = reply.replace(/^([^!.,?]+)([!.,?])/, `$1, ${userName}$2`);
     }
 
     return {
@@ -1485,7 +1495,7 @@ function tryHandleConversation(
       reply,
       thinkingSteps: [
         { step: 1, title: 'Modo conversa', detail: `Identifiquei uma conversa natural (${row.category}: "${matched}") sem pedido de novo app.` },
-        { step: 2, title: 'Resposta do banco .db', detail: `Selecionada resposta da tabela chat_intents (${row.intent_key}) em ${Math.max(1, Math.round(performance.now() - t0))} ms.` },
+        { step: 2, title: 'Resposta variada do banco .db', detail: `Selecionada resposta sem repetição da tabela chat_intents (${row.intent_key}, ${answers.length} variações) em ${Math.max(1, Math.round(performance.now() - t0))} ms.` },
       ],
     };
   }

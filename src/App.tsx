@@ -358,10 +358,15 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 280));
       setThinkingStage('Pensando na resposta · Conectando palavras e sinônimos no grafo…');
       await new Promise((r) => setTimeout(r, 280));
-      setThinkingStage('Pensando na resposta · Avaliando 3,22M de parâmetros (26 classes)…');
-      await new Promise((r) => setTimeout(r, 260));
+      const dbSt = forjaDb.getStats();
+      const paramLabel =
+        dbSt.nnTotalParams >= 1_000_000
+          ? `${(dbSt.nnTotalParams / 1_000_000).toFixed(1).replace('.', ',')}M`
+          : dbSt.nnTotalParams.toLocaleString('pt-BR');
+      setThinkingStage(`Pensando na resposta · Avaliando ${paramLabel} de parâmetros…`);
+      await new Promise((r) => setTimeout(r, 240));
       setThinkingStage('Pensando na resposta · Revisando contexto e montando resposta…');
-      await new Promise((r) => setTimeout(r, 180));
+      await new Promise((r) => setTimeout(r, 160));
 
       // Histórico de snapshots da conversa atual para suportar "desfaz / volta como estava"
       const artifactHistory = messages.filter((m) => m.role === 'assistant' && m.files && m.plan);

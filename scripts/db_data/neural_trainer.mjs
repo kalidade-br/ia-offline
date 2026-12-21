@@ -1,6 +1,6 @@
-// Treinador REAL de Rede Neural Profunda (3 camadas densas: 32768 → 608 → 256 → 32)
-// Total real de parâmetros treinados: 32768*608 + 608 + 608*256 + 256 + 256*32 + 32 = 20.087.680 (> 20 MILHÕES!)
-// Otimização real: SGD com Momentum (0.85), Cosine Annealing LR, Label Smoothing (0.04), Feature Dropout (8%) e Best-Val Checkpoint!
+// Treinador REAL de Rede Neural Profunda (3 camadas densas: 32768 → 768 → 256 → 34)
+// Total real de parâmetros treinados: 32768*768 + 768 + 768*256 + 256 + 256*34 + 34 = 25.372.190 (> 25 MILHÕES!)
+// Otimização real: SGD com Momentum (0.82), Cosine Annealing LR, Label Smoothing (0.04), Feature Dropout (8%) e Best-Val Checkpoint!
 // Os pesos treinados são quantizados em Int8 simétrico (com escala Float32 por camada) e gravados
 // como BLOB binário compacto dentro do SQLite (.db.gz), carregados diretamente pelo navegador!
 
@@ -104,7 +104,7 @@ const RAW_TRAINING_GROUPS = {
     'nope errado', 'cancela esse projeto', 'esquece', 'não quero mais',
   ],
   CHAT_GREETING: [
-    'oi', 'olá', 'ola', 'e aí', 'eai', 'salve', 'fala', 'opa', 'hey',
+    'oi', 'olá', 'ola', 'oie', 'oiii', 'olaa', 'e aí', 'eai', 'eaee', 'salve', 'fala', 'opa', 'hey',
     'tudo bem', 'oi tudo bem', 'olá tudo bem', 'como vai', 'como você está',
     'como vc ta', 'beleza', 'blz', 'bom dia', 'boa tarde', 'boa noite', 'oi bom dia',
     'fala comigo', 'tá aí', 'ta ai', 'alô', 'alo', 'oi amiga', 'oi forja',
@@ -112,6 +112,10 @@ const RAW_TRAINING_GROUPS = {
     'oi boa tarde', 'ola boa noite', 'fala mano', 'salve irmao', 'td bem',
     'como q vc ta', 'eai suave', 'opa tudo certo', 'bom dia forja', 'oi galera',
     'fala ai beleza', 'tudo certo por ai', 'bão', 'baum dia',
+    'vamos conversar', 'bora conversar', 'quer conversar', 'quero conversar',
+    'bater papo', 'trocar ideia', 'me faz companhia', 'conversa comigo',
+    'o que ta fazendo', 'fazendo o que', 'qual a boa', 'novidades',
+    'e ai o que conta', 'acordei agora', 'vou dormir', 'boa madrugada',
   ],
   CHAT_IDENTITY: [
     'quem é você', 'quem e voce', 'qual seu nome', 'o que você sabe fazer',
@@ -138,6 +142,10 @@ const RAW_TRAINING_GROUPS = {
     'conta algo legal', 'manda uma piada', 'faz uma piada', 'historia engraçada',
     'me conta uma história', 'fala uma frase motivacional', 'frase do dia',
     'dica do dia', 'conselho legal', 'tô com tédio', 'me distrai',
+    'tô sem nada pra fazer', 'qual o sentido da vida', 'você sente algo',
+    'gosta de filmes', 'gosta de musica', 'gosta de anime', 'indica um jogo',
+    'tomei café', 'pizza ou hamburguer', 'tô com fome', 'tô com sono',
+    'voce faz jogo 3d', 'dá pra fazer jogo 3d', 'você conhece three.js',
   ],
   CHAT_DEFINE_WORD: [
     'o que significa efêmero', 'o que significa', 'qual o significado de', 'significado de quimera',
@@ -490,6 +498,29 @@ const RAW_TRAINING_GROUPS = {
     'apaga a memoria', 'zera a memoria', 'qual o nome da minha namorada',
     'lembra do meu projeto', 'o que voce sabe sobre mim',
   ],
+  BUILD_3D_THREEJS: [
+    'faz um jogo 3d', 'cria um jogo 3d com three.js', 'faz jogo 3d de corrida',
+    'cria um jogo de tiro 3d', 'faz jogo espacial 3d com nave', 'quero um jogo 3d',
+    'faz uma cena 3d com threejs', 'cria um jogo de aventura 3d', 'faz arena 3d',
+    'faz jogo de carro 3d neon', 'cria jogo 3d de desviar de obstaculos',
+    'faz um shooter 3d com three.js', 'monta um mundo 3d exploravel',
+    'cria um jogo 3d com webgl', 'faz um jogo 3d com chefe e tiros',
+    'quero um jogo de nave 3d', 'faz jogo 3d de noite com chuva',
+    'cria jogo 3d em primeira pessoa', 'faz um jogo 3d que de pra pular',
+    'faz corrida infinita 3d com moedas', 'cria um game 3d com three.js',
+  ],
+  EDIT_3D_SCENE: [
+    'muda a camera para primeira pessoa', 'coloca visao de cima no jogo 3d',
+    'volta pra camera em terceira pessoa', 'deixa o jogo 3d de noite com neon',
+    'muda o clima para por do sol', 'deixa de dia ensolarado',
+    'coloca chuva no jogo 3d', 'coloca neve na cena 3d', 'coloca estrelas no ceu',
+    'muda a cor do carro para vermelho', 'pinta a nave 3d de azul',
+    'muda a cor do chao para verde', 'deixa o ceu roxo', 'tira a neblina',
+    'aumenta a neblina', 'deixa o jogo 3d mais rapido', 'diminui a velocidade do 3d',
+    'coloca pulo mais alto e gravidade baixa', 'coloca chefe boss no jogo 3d',
+    'coloca 20 inimigos no jogo 3d', 'ativa auto tiro no jogo 3d',
+    'deixa o modo imortal no jogo 3d', 'muda os obstaculos para amarelo',
+  ],
 };
 
 function mulberry32(seed) {
@@ -541,10 +572,14 @@ function buildAugmentedDataset(rng) {
       } else if (lbl === 'CHAT_NEGATION' || lbl === 'CHAT_CONFIRM') {
         extras.push({ text: `${raw}!`, classIdx });
         extras.push({ text: `${raw}.`, classIdx });
-      } else if (lbl === 'EDIT_CONTROLS_MOVEMENT' || lbl === 'EDIT_TEXT_COLOR_STYLE' || lbl === 'EVENT_BEHAVIOR_RULE' || lbl === 'ADD_SYSTEM') {
+      } else if (lbl === 'EDIT_CONTROLS_MOVEMENT' || lbl === 'EDIT_TEXT_COLOR_STYLE' || lbl === 'EVENT_BEHAVIOR_RULE' || lbl === 'ADD_SYSTEM' || lbl === 'EDIT_3D_SCENE') {
         extras.push({ text: `por favor ${raw}`, classIdx });
         extras.push({ text: `quero que ${raw}`, classIdx });
         extras.push({ text: `${raw}!`, classIdx });
+      } else if (lbl === 'BUILD_3D_THREEJS') {
+        extras.push({ text: `por favor ${raw}`, classIdx });
+        extras.push({ text: `consegue ${raw.replace(/^(faz|cria|monta)\s+/, 'fazer ')}`, classIdx });
+        extras.push({ text: `${raw} agora`, classIdx });
       }
     }
 
@@ -583,7 +618,7 @@ function quantizeInt8(f32) {
 
 export function trainNeuralClassifier() {
   const buckets = 32768;
-  const h1Size = 608;
+  const h1Size = 768;
   const h2Size = 256;
 
   const rng = mulberry32(202612219);
@@ -663,7 +698,7 @@ export function trainNeuralClassifier() {
     return ok / Math.max(1, set.length);
   };
 
-  const epochs = 24;
+  const epochs = 26;
   let trainAcc = 0;
   let bestValAcc = -1;
   let bestSnapshot = null;

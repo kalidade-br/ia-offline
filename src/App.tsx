@@ -12,12 +12,14 @@ import { wrapUploadedFileAsArtifact } from './engine/scriptArtifactHelper';
 import { forjaDb } from './engine/sqliteStore';
 import { synthesizeApplication } from './engine/synthesizer';
 import { routeUserMessage } from './engine/assistantBrain';
+import { downloadKaliChatDbFile, runKaliChatTurn } from './engine/kaliChatClient';
 import {
   createEmptyMemory,
   rebuildMemoryFromMessages,
   recordActionInMemory,
 } from './engine/conversationMemory';
 import type {
+  ActiveModel,
   BlueprintSummary,
   ChatMessage,
   CodeTab,
@@ -63,6 +65,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [artifactOpen, setArtifactOpen] = useState(false);
   const [mode, setMode] = useState<OutputMode>('single');
+  const [activeModel, setActiveModel] = useState<ActiveModel>('coder');
+  const [useWikipedia, setUseWikipedia] = useState(true);
   const [darkMode, setDarkMode] = useState(false);
 
   const [stats, setStats] = useState<DatabaseStats | null>(null);
@@ -107,12 +111,12 @@ export default function App() {
     try {
       localStorage.setItem(
         PREFS_STORAGE_KEY,
-        JSON.stringify({ darkMode, mode, sidebarOpen, activeThreadId })
+        JSON.stringify({ darkMode, mode, activeModel, useWikipedia, sidebarOpen, activeThreadId })
       );
     } catch {
       // Ignora erro de quota
     }
-  }, [darkMode, mode, sidebarOpen, activeThreadId, ready]);
+  }, [darkMode, mode, activeModel, useWikipedia, sidebarOpen, activeThreadId, ready]);
 
   // Persiste todas as conversas e aplicações geradas/editadas no localStorage
   useEffect(() => {
@@ -141,6 +145,8 @@ export default function App() {
         let savedPrefs: {
           darkMode?: boolean;
           mode?: OutputMode;
+          activeModel?: ActiveModel;
+          useWikipedia?: boolean;
           sidebarOpen?: boolean;
           activeThreadId?: string | null;
         } = {};
@@ -153,6 +159,8 @@ export default function App() {
 
         if (typeof savedPrefs.darkMode === 'boolean') setDarkMode(savedPrefs.darkMode);
         if (savedPrefs.mode === 'single' || savedPrefs.mode === 'separated') setMode(savedPrefs.mode);
+        if (savedPrefs.activeModel === 'coder' || savedPrefs.activeModel === 'chat') setActiveModel(savedPrefs.activeModel);
+        if (typeof savedPrefs.useWikipedia === 'boolean') setUseWikipedia(savedPrefs.useWikipedia);
         if (typeof savedPrefs.sidebarOpen === 'boolean') setSidebarOpen(savedPrefs.sidebarOpen);
 
         let loadedThreads: ConversationThread[] = [];
@@ -195,7 +203,7 @@ export default function App() {
                   id: botId,
                   role: 'assistant',
                   kind: 'build',
-                  text: `Criei o "${plan.customTitle}" direto do banco local forjadb_pt.db. Ele já inclui sprites SVG em Base64 embutidos no código, ciclo dia/noite, som e recorde salvo. Você pode pedir mudanças aqui no chat (ex.: "troca o tema para escuro").`,
+                  text: `Criei o "${plan.customTitle}" direto do modelo **kali-coder-20m.db**. Ele já inclui sprites SVG em Base64 embutidos no código, ciclo dia/noite, som e recorde salvo. Você pode pedir mudanças aqui no chat (ex.: "câmera em primeira pessoa") ou trocar para o **kali-chat-100m.db** para conversar livremente em português!`,
                   timestamp: Date.now(),
                   plan,
                   files,
@@ -262,6 +270,7 @@ export default function App() {
     setView('studio');
     setActiveThreadId(found.id);
     setMode(found.mode);
+    setActiveModel(found.model ?? 'coder');
     setMemoryOpen(false);
 
     const lastArtifact = [...found.messages]
@@ -327,6 +336,7 @@ export default function App() {
         title: makeThreadTitle(threadTitleHint),
         updatedAt: Date.now(),
         mode: nextMode,
+        model: activeModel,
         pendingBrief: nextPendingBrief ?? null,
         memory: nextMemory ?? rebuildMemoryFromMessages(newMessages),
         messages: newMessages,
@@ -342,6 +352,7 @@ export default function App() {
                   ...t,
                   updatedAt: Date.now(),
                   mode: nextMode,
+                  model: activeModel,
                   pendingBrief: nextPendingBrief !== undefined ? nextPendingBrief : t.pendingBrief,
                   memory: nextMemory !== undefined ? nextMemory : t.memory,
                   messages: [...t.messages, ...newMessages],
@@ -360,6 +371,84 @@ export default function App() {
     setIsThinking(true);
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
+      // Fluxo dedicado: kali-chat-100m.db (APENAS conversa livre em português, estudo, cálculos, histórias e Wikipédia PT-BR)
+      if (activeModel === 'chat') {
+        const chatStages = [
+          'Lendo cada palavra e analisando conjugações',
+          'Ativando neurônios e domínios de significado',
+          'Consultando enciclopédia / Wikipédia PT-BR',
+          'Formando resposta natural em português',
+        ];
+        const setChatStage = (idx: number, label: string) => {
+          setThinkingStage(label);
+          setLiveSteps(
+            chatStages.map((title, i) => ({
+              title,
+              status: i < idx ? 'done' : i === idx ? 'running' : 'pending',
+            }))
+          );
+        };
+        setChatStage(0, 'Pensando · analisando cada palavra e verbo…');
+        await delay(140);
+        setChatStage(1, 'Pensando · conectando significados e memória…');
+        await delay(160);
+        setChatStage(2, useWikipedia ? 'Buscando conhecimento local e Wikipédia PT-BR…' : 'Consultando enciclopédia offline…');
+
+        const chatRes = await runKaliChatTurn({
+          message: prompt,
+          history: messages.map((m) => ({ role: m.role, text: m.text })),
+          db: forjaDb,
+          useWikipedia,
+        });
+
+        setChatStage(3, 'Organizando frases em português…');
+        await delay(110);
+        setLiveSteps(chatStages.map((title) => ({ title, status: 'done' })));
+
+        const baseMem = activeMemory ?? createEmptyMemory();
+        const nextMem: ConversationMemory = chatRes.learnedFact
+          ? {
+              ...baseMem,
+              facts: [
+                ...baseMem.facts.filter((f) => f.key !== chatRes.learnedFact!.key),
+                {
+                  key: chatRes.learnedFact.key,
+                  label: chatRes.learnedFact.label,
+                  value: chatRes.learnedFact.value,
+                  sourceText: prompt,
+                  timestamp: Date.now(),
+                },
+              ],
+              updatedAt: Date.now(),
+            }
+          : baseMem;
+
+        appendMessages(
+          prompt,
+          mode,
+          [
+            { id: uid, role: 'user', text: prompt, timestamp: Date.now(), modelId: 'kali-chat-100m.db' },
+            {
+              id: bid,
+              role: 'assistant',
+              kind: 'chat',
+              text: chatRes.reply || 'Não consegui processar agora — tenta me dizer de outro jeito!',
+              timestamp: Date.now(),
+              thinkingSteps: chatRes.thinkingSteps,
+              quickReplies: chatRes.quickReplies,
+              modelId: 'kali-chat-100m.db',
+              wordBreakdown: chatRes.wordBreakdown,
+              activatedNeurons: chatRes.activatedNeurons,
+              wikiUsed: chatRes.wikiUsed,
+            },
+          ],
+          null,
+          nextMem
+        );
+        setArtifactOpen(false);
+        return;
+      }
+
       // Fluxo especial: IMAGEM ENVIADA (.png, .jpg, .webp, .gif, .avif ou .svg com destino escolhido) -> Base64 ou injeção direta no jogo!
       if (attachment && (attachment.isImage || (attachment.language === 'svg' && attachment.dataUri && attachment.targetHint))) {
         const dataUri = attachment.dataUri || attachment.content;
@@ -843,7 +932,25 @@ export default function App() {
     const bytes = forjaDb.exportBytes();
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    triggerDownload(new Blob([copy], { type: 'application/x-sqlite3' }), 'forjadb_pt.db');
+    triggerDownload(new Blob([copy], { type: 'application/x-sqlite3' }), 'kali-coder-20m.db');
+  };
+
+  const handleDownloadChatDb = () => {
+    void downloadKaliChatDbFile();
+  };
+
+  const handleModelChange = (nextModel: ActiveModel) => {
+    setActiveModel(nextModel);
+    if (activeThreadId) {
+      setThreads((prev) =>
+        prev.map((t) => (t.id === activeThreadId ? { ...t, model: nextModel } : t))
+      );
+    }
+    if (nextModel === 'chat') {
+      setArtifactOpen(false);
+    } else if (activeFiles) {
+      setArtifactOpen(true);
+    }
   };
 
   const handleImportDb = async (file: File) => {
@@ -887,6 +994,7 @@ export default function App() {
         onDeleteAllThreads={handleDeleteAllThreads}
         onChangeView={setView}
         onDownloadDb={handleDownloadDb}
+        onDownloadChatDb={handleDownloadChatDb}
         onToggleDark={() => setDarkMode((d) => !d)}
       />
 
@@ -911,10 +1019,40 @@ export default function App() {
           </div>
 
           <div className="relative flex items-center gap-2 shrink-0">
+            {view === 'studio' && messages.length > 0 && (
+              <div
+                className="flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"
+                role="group"
+                aria-label="Trocar modelo"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleModelChange('coder')}
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    activeModel === 'coder'
+                      ? 'bg-white text-emerald-700 shadow-xs dark:bg-neutral-600 dark:text-emerald-200'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400'
+                  }`}
+                >
+                  coder-20m
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleModelChange('chat')}
+                  className={`rounded-md px-2 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                    activeModel === 'chat'
+                      ? 'bg-white text-sky-700 shadow-xs dark:bg-neutral-600 dark:text-sky-200'
+                      : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400'
+                  }`}
+                >
+                  chat-100m
+                </button>
+              </div>
+            )}
             <button
               onClick={() => setApiModalOpen(true)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
-              title="Testar e copiar API Vercel /api/dev-ia.js"
+              title="Testar APIs /api/dev-ia.js (kali-coder-20m.db) e /api/kali-chat.js (kali-chat-100m.db)"
             >
               <Terminal className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>API</span>
@@ -1043,7 +1181,7 @@ export default function App() {
           </div>
         ) : !ready ? (
           <div className="flex flex-1 items-center justify-center text-sm text-slate-500 dark:text-neutral-400">
-            Carregando banco local forjadb_pt.db...
+            Carregando kali-coder-20m.db e kali-chat-100m.db…
           </div>
         ) : view === 'studio' ? (
           <main className="relative flex min-h-0 flex-1 overflow-hidden">
@@ -1059,12 +1197,16 @@ export default function App() {
                 activeMessageId={activeMessageId}
                 artifactOpen={artifactOpen}
                 mode={mode}
+                activeModel={activeModel}
+                useWikipedia={useWikipedia}
                 isThinking={isThinking}
                 thinkingStage={thinkingStage}
                 liveSteps={liveSteps}
                 pendingAction={activeMemory?.pendingAction ?? null}
                 activePlan={activePlan}
                 onModeChange={handleModeChange}
+                onModelChange={handleModelChange}
+                onToggleWikipedia={() => setUseWikipedia((w) => !w)}
                 onSubmitPrompt={handleSubmitPrompt}
                 onSelectMessage={handleSelectMessage}
               />
@@ -1121,7 +1263,7 @@ export default function App() {
           </main>
         )}
       </div>
-      <ApiTesterModal open={apiModalOpen} onClose={() => setApiModalOpen(false)} />
+      <ApiTesterModal open={apiModalOpen} onClose={() => setApiModalOpen(false)} defaultTab={activeModel} />
     </div>
   );
 }

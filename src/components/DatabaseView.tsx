@@ -1,7 +1,19 @@
-import { useRef, useState } from 'react';
-import { CheckCircle2, Clock, Download, Play, RotateCcw, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, CheckCircle2, Clock, Download, Globe, Loader2, Play, RotateCcw, Search, Upload } from 'lucide-react';
 import type { BlueprintSummary, DatabaseStats, HtmlRuleRecord } from '../types';
 import { CAPABILITIES_MATRIX, SVG_TOTAL_COMBINATIONS } from '../../api/_devIaCore.js';
+import {
+  KALI_ARTICLES,
+  KALI_EN_WIKI_SEED_COUNT,
+  KALI_WIKI_SEED_COUNT,
+  searchKaliKnowledge,
+} from '../../api/_kaliKnowledgeBase.js';
+import {
+  enrichLearnedDbFromWikipedia,
+  exportEnrichedKaliChatDb,
+  getAllLearnedEntries,
+  type LearnedKnowledgeEntry,
+} from '../engine/kaliLearnedStore';
 
 interface DatabaseViewProps {
   stats: DatabaseStats;
@@ -77,6 +89,86 @@ export function DatabaseView({
 
   const [dbFeedback, setDbFeedback] = useState('');
   const [capFilter, setCapFilter] = useState<'all' | 'done' | 'planned'>('all');
+  const [learnedEntries, setLearnedEntries] = useState<LearnedKnowledgeEntry[]>([]);
+  const [kaliSearch, setKaliSearch] = useState('');
+  const [kaliSourceFilter, setKaliSourceFilter] = useState<'all' | 'pt' | 'en' | 'learned'>('all');
+  const [enriching, setEnriching] = useState(false);
+  const [enrichProgress, setEnrichProgress] = useState('');
+
+  useEffect(() => {
+    void getAllLearnedEntries().then(setLearnedEntries);
+  }, []);
+
+  const offlineTotal = KALI_ARTICLES.length + KALI_WIKI_SEED_COUNT + KALI_EN_WIKI_SEED_COUNT;
+  const searchResults = useMemo(() => {
+    const q = kaliSearch.trim().toLowerCase();
+    const baseHits =
+      kaliSourceFilter === 'learned'
+        ? []
+        : searchKaliKnowledge(kaliSearch, 120)
+            .filter((a) => {
+              const isEn = a.langOrigin === 'en->pt-BR' || a.id.startsWith('enwiki-');
+              if (kaliSourceFilter === 'en') return isEn;
+              if (kaliSourceFilter === 'pt') return !isEn;
+              return true;
+            })
+            .slice(0, 24)
+            .map((a) => {
+              const isEn = a.langOrigin === 'en->pt-BR' || a.id.startsWith('enwiki-');
+              return {
+                key: a.id,
+                title: a.title,
+                category: isEn ? `EN→PT · ${a.category}` : a.category,
+                snippet: a.summary.replace(/\*\*/g, '').replace(/^\s*[^.\n]+\n\n/, '').slice(0, 140),
+                source: isEn ? 'en' : 'offline',
+              };
+            });
+    const learnedHits =
+      kaliSourceFilter === 'pt'
+        ? []
+        : learnedEntries
+            .filter((e) => {
+              if (kaliSourceFilter === 'en' && e.source !== 'wikipedia_en_pt') return false;
+              return !q || e.title.toLowerCase().includes(q) || e.extract.toLowerCase().includes(q);
+            })
+            .slice(0, 16)
+            .map((e) => ({
+              key: `learned-${e.key}`,
+              title: e.title,
+              category:
+                e.source === 'wikcionario_pt'
+                  ? 'Wikcionário'
+                  : e.source === 'wikipedia_en_pt'
+                    ? 'Aprendido EN→PT'
+                    : 'Aprendido da Wikipédia',
+              snippet: e.extract.slice(0, 140),
+              source: 'learned',
+            }));
+    return [...learnedHits, ...baseHits].slice(0, 24);
+  }, [kaliSearch, kaliSourceFilter, learnedEntries]);
+
+  const handleEnrichChatDb = async () => {
+    if (enriching) return;
+    setEnriching(true);
+    setEnrichProgress('Conectando à Wikipédia PT-BR…');
+    try {
+      const res = await enrichLearnedDbFromWikipedia((done, total, added) => {
+        setEnrichProgress(`Aprendendo da Wikipédia: ${done}/${total} temas (${added} novos salvos)…`);
+      });
+      const refreshed = await getAllLearnedEntries();
+      setLearnedEntries(refreshed);
+      setEnrichProgress(
+        res.added > 0
+          ? `Concluído! +${res.added} artigos novos salvos permanentemente (total aprendido: ${res.total}).`
+          : 'Tudo deste pacote já está salvo no seu banco local!'
+      );
+    } catch {
+      setEnrichProgress('Sem conexão com a Wikipédia agora — tente novamente quando estiver online.');
+    } finally {
+      setEnriching(false);
+    }
+  };
+
   const capDone = CAPABILITIES_MATRIX.filter((c) => c.status === 'done').length;
   const capPlanned = CAPABILITIES_MATRIX.filter((c) => c.status === 'planned').length;
   const visibleCaps = CAPABILITIES_MATRIX.filter((c) =>
@@ -159,12 +251,151 @@ export function DatabaseView({
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-8 p-6">
+      {/* Banco de Conhecimento Conversacional (kali-chat-100m.db) */}
+      <section className="rounded-xl border border-sky-200/80 bg-white p-6 dark:border-sky-900/60 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
+          <div>
+            <div className="flex items-center gap-2">
+              <BookOpen className="h-5 w-5 text-sky-600 dark:text-sky-400" />
+              <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+                Enciclopédia Conversacional (kali-chat-100m.db)
+              </h2>
+            </div>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+              Famosos, cantores, comunidades, ciências, história antiga e atual — incluindo temas internacionais traduzidos automaticamente do inglês para português e salvos no navegador.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={enriching}
+              onClick={handleEnrichChatDb}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-800 transition-colors hover:bg-sky-100 disabled:opacity-60 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-950 whitespace-nowrap shrink-0"
+            >
+              {enriching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Globe className="h-3.5 w-3.5" />}
+              <span>{enriching ? 'Aprendendo…' : 'Aprender +120 cantores e comunidades'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void exportEnrichedKaliChatDb()}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-sky-500 whitespace-nowrap shrink-0"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Baixar kali-chat-100m.db completo</span>
+            </button>
+          </div>
+        </div>
+
+        {enrichProgress && (
+          <p className="mt-3 text-xs font-medium text-sky-700 dark:text-sky-300">{enrichProgress}</p>
+        )}
+
+        <div className="mt-5 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-5">
+          <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Artigos offline totais</p>
+            <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              {(offlineTotal + learnedEntries.length).toLocaleString('pt-BR')}
+            </p>
+          </div>
+          <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Wikipédia PT-BR</p>
+            <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              {KALI_WIKI_SEED_COUNT.toLocaleString('pt-BR')}
+            </p>
+          </div>
+          <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Traduzidos EN→PT</p>
+            <p className="mt-1 text-xl font-bold text-emerald-600 tabular-nums dark:text-emerald-400">
+              {KALI_EN_WIKI_SEED_COUNT.toLocaleString('pt-BR')}
+            </p>
+          </div>
+          <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Artigos didáticos</p>
+            <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
+              {KALI_ARTICLES.length.toLocaleString('pt-BR')}
+            </p>
+          </div>
+          <div className="border-b border-slate-100 pb-3 dark:border-slate-800">
+            <p className="text-xs text-slate-500 dark:text-slate-400">Aprendidos da web</p>
+            <p className="mt-1 text-xl font-bold text-sky-600 tabular-nums dark:text-sky-400">
+              {learnedEntries.length.toLocaleString('pt-BR')}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[240px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="search"
+                value={kaliSearch}
+                onChange={(e) => setKaliSearch(e.target.value)}
+                placeholder="Buscar em 1.694+ artigos (ex.: anitta, taylor swift, hololive, scp, backrooms, silvio santos, matemática…)"
+                className="w-full rounded-lg border border-slate-200 bg-slate-50 py-2 pr-3 pl-9 text-xs text-slate-900 outline-none focus:border-sky-400 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div className="flex gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+              {([
+                ['all', 'Todos'],
+                ['pt', 'PT-BR'],
+                ['en', 'EN→PT'],
+                ['learned', 'Web'],
+              ] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setKaliSourceFilter(id)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                    kaliSourceFilter === id
+                      ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                      : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="mt-3 grid max-h-64 gap-2 overflow-y-auto sm:grid-cols-2">
+            {searchResults.length === 0 ? (
+              <p className="col-span-full py-4 text-center text-xs text-slate-400">
+                Nenhum artigo offline encontrado para "{kaliSearch}" — pergunte no chat que eu busco na Wikipédia PT-BR ou em inglês (traduzo automaticamente!) e salvo para sempre!
+              </p>
+            ) : (
+              searchResults.map((item) => (
+                <div
+                  key={item.key}
+                  className="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-semibold text-slate-900 dark:text-slate-100">{item.title}</span>
+                    <span
+                      className={`shrink-0 text-[10px] font-medium ${
+                        item.source === 'learned'
+                          ? 'text-sky-600 dark:text-sky-400'
+                          : item.source === 'en'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {item.category}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[11px] text-slate-500 dark:text-slate-400">{item.snippet}</p>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* Cabeçalho e ações do arquivo .db */}
       <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
           <div>
             <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
-              Banco de Dados Local SQLite (forjadb_pt.db)
+              Banco de Dados de Código (kali-coder-20m.db)
             </h2>
             <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
               Todo o vocabulário, regras HTML, sprites Base64 e modelos ficam salvos neste arquivo binário. Zero APIs externas.

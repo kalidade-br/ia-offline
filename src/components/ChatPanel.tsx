@@ -7,13 +7,16 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   CornerDownLeft,
   FileCode2,
   FolderCode,
   GitCompare,
+  Globe,
   LayoutGrid,
   Loader2,
+  MessageCircle,
   Paperclip,
   PenLine,
   Search,
@@ -21,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ActiveModel,
   ChatMessage,
   CodeTab,
   GenerationPlan,
@@ -58,12 +62,16 @@ interface ChatPanelProps {
   activeMessageId: string | null;
   artifactOpen: boolean;
   mode: OutputMode;
+  activeModel: ActiveModel;
+  useWikipedia: boolean;
   isThinking?: boolean;
   thinkingStage?: string;
   liveSteps?: { title: string; status: 'done' | 'running' | 'pending' }[];
   pendingAction?: PendingAction | null;
   activePlan?: GenerationPlan | null;
   onModeChange: (mode: OutputMode) => void;
+  onModelChange: (model: ActiveModel) => void;
+  onToggleWikipedia: () => void;
   onSubmitPrompt: (prompt: string, attachment?: UploadedFilePayload | null) => void;
   onSelectMessage: (msg: ChatMessage, preferredTab?: CodeTab) => void;
 }
@@ -82,13 +90,55 @@ const STARTER_PROMPTS = [
   {
     title: 'Jogo do Dino Chrome',
     prompt: 'faz jogo do dino chrome com som e recorde',
-    detail: 'Peça depois: "coloque vida ilimitada" ou "muda o fundo para preto"',
+    detail: 'Peça depois: "câmera em primeira pessoa" ou "coloca 3 vidas"',
   },
   {
     title: 'Quero um site',
     prompt: 'quero um site',
     detail: 'Pergunta antes sem adivinhar e monta sob medida',
   },
+];
+
+const CHAT_STARTER_PROMPTS = [
+  {
+    title: 'História de Albert Einstein',
+    prompt: 'eu quero a história de albert einstein',
+    detail: 'Biografia precisa e estudo passo a passo',
+  },
+  {
+    title: 'Conversa livre ("Eu tenho uma irmã")',
+    prompt: 'eu tenho uma irmã',
+    detail: 'Entende cada palavra, flexões de "ter" e responde com contexto',
+  },
+  {
+    title: 'Sons e onomatopeias ("piu")',
+    prompt: 'piu',
+    detail: 'Reconhece até sons curtos e sabe o que responder',
+  },
+  {
+    title: 'Português: pose ou posse?',
+    prompt: 'qual a diferença entre pose e posse?',
+    detail: 'Explica conjugações, verbos e significados',
+  },
+  {
+    title: 'Cálculo exato (20% de 350)',
+    prompt: 'quanto é 20% de 350?',
+    detail: 'Resolve contas, raízes, Bhaskara e tabuada',
+  },
+  {
+    title: 'Flores e curiosidades (Girassol)',
+    prompt: 'fala sobre a flor girassol',
+    detail: 'Botânica, ciências, países, folclore e histórias originais',
+  },
+];
+
+const CHAT_QUICK_CHIPS = [
+  'História de Albert Einstein',
+  'Fala sobre flores',
+  'Conta uma história no espaço',
+  'Conjuga o verbo ter',
+  'Quanto é 15% de 240?',
+  'Me conta uma piada',
 ];
 
 const ACCEPTED_EXT = /\.(html?|css|js|mjs|cjs|ts|tsx|jsx|json|svg|txt|png|jpe?g|webp|gif|avif)$/i;
@@ -111,15 +161,20 @@ export function ChatPanel({
   activeMessageId,
   artifactOpen,
   mode,
+  activeModel,
+  useWikipedia,
   isThinking = false,
   thinkingStage = 'Pensando na resposta…',
   liveSteps = [],
   pendingAction = null,
   activePlan = null,
   onModeChange,
+  onModelChange,
+  onToggleWikipedia,
   onSubmitPrompt,
   onSelectMessage,
 }: ChatPanelProps) {
+  const isChatMode = activeModel === 'chat';
   const [input, setInput] = useState('');
   const [focused, setFocused] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState(-1);
@@ -131,9 +186,22 @@ export function ChatPanel({
   const [attachment, setAttachment] = useState<UploadedFilePayload | null>(null);
   const [dragActive, setDragActive] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const modelMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!modelMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target as Node)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [modelMenuOpen]);
 
   const toggleThinking = (id: string) => {
     setExpandedThinking((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -222,9 +290,9 @@ export function ChatPanel({
   const isEmpty = messages.length === 0;
 
   const suggestions: LiveSuggestionResult[] = useMemo(() => {
-    if (!input.trim() || dismissedQuery === input) return [];
+    if (isChatMode || !input.trim() || dismissedQuery === input) return [];
     return searchLiveSuggestions(input, activePlan ?? null, db, 8);
-  }, [db, input, activePlan, dismissedQuery]);
+  }, [db, input, activePlan, dismissedQuery, isChatMode]);
 
   const catalogItems = useMemo(() => {
     const q = catalogFilter.trim();
@@ -574,83 +642,189 @@ export function ChatPanel({
           onBlur={() => setTimeout(() => setFocused(false), 160)}
           onKeyDown={handleKeyDown}
           placeholder={
-            attachment
-              ? attachment.isImage
-                ? `Onde colocar ${attachment.name}? (ex.: "coloque o fundo do jogo com essa imagem", "usa como player" ou "só base64")`
-                : `O que modificar em ${attachment.name}? (ex.: "vida ilimitada", "revisa esse código" ou "muda o fundo para preto")`
-              : pendingAction?.kind === 'await_value'
-                ? pendingAction.hint || 'Digite só a sua resposta aqui…'
-                : pendingAction?.kind === 'choice'
-                  ? 'Clique numa opção acima, digite o número (1, 2, 3...) ou escreva direto o que quer…'
-                  : pendingAction
-                    ? 'Responda "sim" para aplicar, "não" para cancelar ou escreva outra coisa…'
-                    : 'Fale do seu jeito (gírias, frases longas ou comandos diretos) — eu entendo e aplico…'
+            isChatMode
+              ? 'Converse livremente em português — pergunte histórias, cálculos, palavras, flores ou qualquer assunto…'
+              : attachment
+                ? attachment.isImage
+                  ? `Onde colocar ${attachment.name}? (ex.: "coloque o fundo do jogo com essa imagem", "usa como player" ou "só base64")`
+                  : `O que modificar em ${attachment.name}? (ex.: "vida ilimitada", "revisa esse código" ou "muda o fundo para preto")`
+                : pendingAction?.kind === 'await_value'
+                  ? pendingAction.hint || 'Digite só a sua resposta aqui…'
+                  : pendingAction?.kind === 'choice'
+                    ? 'Clique numa opção acima, digite o número (1, 2, 3...) ou escreva direto o que quer…'
+                    : pendingAction
+                      ? 'Responda "sim" para aplicar, "não" para cancelar ou escreva outra coisa…'
+                      : 'Fale do seu jeito (gírias, frases longas ou comandos diretos) — eu entendo e aplico…'
           }
           className="max-h-40 w-full resize-none bg-transparent text-[15px] leading-relaxed text-slate-900 outline-none placeholder:text-slate-400 dark:text-neutral-100 dark:placeholder:text-neutral-400"
         />
         <div className="mt-2 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.json,.svg,.txt,.png,.jpg,.jpeg,.webp,.gif,.avif"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void readFileAttachment(f);
-                e.target.value = '';
-              }}
-            />
-            <button
-              type="button"
-              onClick={() => fileRef.current?.click()}
-              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
-              title="Enviar código (.html, .css, .js, .json, .svg) ou imagem (.png, .jpg, .webp) para converter em Base64"
-            >
-              <Paperclip className="h-3.5 w-3.5" />
-              <span>Enviar arquivo / img</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCatalogOpen((prev) => !prev)}
-              className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
-                catalogOpen
-                  ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200'
-                  : 'border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800'
-              }`}
-              title={`Explorar ${getHtmlMasterCommandCount().toLocaleString('pt-BR')}+ comandos e demos de HTML5, CSS3 e JavaScript (100% offline)`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Ideias & HTML</span>
-            </button>
-            <div
-              className="hidden sm:flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"
-              role="group"
-              aria-label="Formato de saída"
-            >
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+            {/* Seletor de modelo sempre visível dentro do chat */}
+            <div ref={modelMenuRef} className="relative">
               <button
                 type="button"
-                onClick={() => onModeChange('single')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  mode === 'single'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                onClick={() => setModelMenuOpen((v) => !v)}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  isChatMode
+                    ? 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200 dark:hover:bg-sky-950'
+                    : 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200 dark:hover:bg-emerald-950'
                 }`}
+                aria-haspopup="listbox"
+                aria-expanded={modelMenuOpen}
+                title="Escolher qual modelo usar neste chat"
               >
-                Arquivo único
+                {isChatMode ? (
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+                ) : (
+                  <Code2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                )}
+                <span className="max-w-[130px] truncate sm:max-w-none">
+                  {isChatMode ? 'kali-chat-100m.db' : 'kali-coder-20m.db'}
+                </span>
+                <ChevronDown className={`h-3 w-3 shrink-0 transition-transform ${modelMenuOpen ? 'rotate-180' : ''}`} />
               </button>
-              <button
-                type="button"
-                onClick={() => onModeChange('separated')}
-                className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-                  mode === 'separated'
-                    ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
-                    : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
-                }`}
-              >
-                HTML + CSS + JS
-              </button>
+
+              {modelMenuOpen && (
+                <div
+                  role="listbox"
+                  aria-label="Selecionar modelo"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-72 overflow-hidden rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl dark:border-neutral-700 dark:bg-[#262626]"
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={!isChatMode}
+                    onClick={() => {
+                      onModelChange('coder');
+                      setModelMenuOpen(false);
+                    }}
+                    className={`flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                      !isChatMode
+                        ? 'bg-emerald-50 text-slate-900 dark:bg-emerald-950/50 dark:text-white'
+                        : 'text-slate-700 hover:bg-slate-50 dark:text-neutral-200 dark:hover:bg-neutral-700/50'
+                    }`}
+                  >
+                    <Code2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">kali-coder-20m.db</span>
+                        {!isChatMode && <Check className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-neutral-400">
+                        Sites, jogos, HTML, CSS, JavaScript e scripts.
+                      </p>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={isChatMode}
+                    onClick={() => {
+                      onModelChange('chat');
+                      setModelMenuOpen(false);
+                    }}
+                    className={`mt-1 flex w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                      isChatMode
+                        ? 'bg-sky-50 text-slate-900 dark:bg-sky-950/50 dark:text-white'
+                        : 'text-slate-700 hover:bg-slate-50 dark:text-neutral-200 dark:hover:bg-neutral-700/50'
+                    }`}
+                  >
+                    <MessageCircle className="mt-0.5 h-4 w-4 shrink-0 text-sky-600 dark:text-sky-400" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">kali-chat-100m.db</span>
+                        {isChatMode && <Check className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-neutral-400">
+                        Conversa livre em português, estudos, cálculos, histórias e Wikipédia.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+              )}
             </div>
+
+            {isChatMode ? (
+              <button
+                type="button"
+                onClick={onToggleWikipedia}
+                className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                  useWikipedia
+                    ? 'border-sky-300 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
+                    : 'border-slate-200 text-slate-500 hover:bg-slate-100 dark:border-neutral-700 dark:text-neutral-400 dark:hover:bg-neutral-800'
+                }`}
+                title="Quando ligado, pesquisa na Wikipédia PT-BR temas que não estejam na enciclopédia offline"
+              >
+                <Globe className="h-3.5 w-3.5" />
+                <span>{useWikipedia ? 'Wikipédia ligada' : 'Só offline'}</span>
+              </button>
+            ) : (
+              <>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.json,.svg,.txt,.png,.jpg,.jpeg,.webp,.gif,.avif"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) void readFileAttachment(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileRef.current?.click()}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
+                  title="Enviar código (.html, .css, .js, .json, .svg) ou imagem (.png, .jpg, .webp) para converter em Base64"
+                >
+                  <Paperclip className="h-3.5 w-3.5" />
+                  <span>Enviar arquivo / img</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCatalogOpen((prev) => !prev)}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+                    catalogOpen
+                      ? 'border-emerald-400 bg-emerald-50 text-emerald-800 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-200'
+                      : 'border-slate-200 text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800'
+                  }`}
+                  title={`Explorar ${getHtmlMasterCommandCount().toLocaleString('pt-BR')}+ comandos e demos de HTML5, CSS3 e JavaScript (100% offline)`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span>Ideias & HTML</span>
+                </button>
+                <div
+                  className="hidden sm:flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"
+                  role="group"
+                  aria-label="Formato de saída"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onModeChange('single')}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      mode === 'single'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                    }`}
+                  >
+                    Arquivo único
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onModeChange('separated')}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
+                      mode === 'separated'
+                        ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
+                        : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                    }`}
+                  >
+                    HTML + CSS + JS
+                  </button>
+                </div>
+              </>
+            )}
           </div>
 
           <button
@@ -668,16 +842,52 @@ export function ChatPanel({
     </div>
   );
 
-  // Tela inicial estilo ChatGPT / Claude
+  // Tela inicial estilo ChatGPT / Claude com seletor de modelo
   if (isEmpty) {
+    const prompts = isChatMode ? CHAT_STARTER_PROMPTS : STARTER_PROMPTS;
     return (
       <div className="flex h-full flex-col items-center justify-center px-5 pb-12">
         <div className="w-full max-w-2xl">
+          <div className="mb-5 flex justify-center">
+            <div
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-100 p-1 dark:border-neutral-700 dark:bg-neutral-800"
+              role="group"
+              aria-label="Escolher modelo"
+            >
+              <button
+                type="button"
+                onClick={() => onModelChange('coder')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  !isChatMode
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                }`}
+              >
+                <Code2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                <span>kali-coder-20m.db</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onModelChange('chat')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  isChatMode
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-neutral-600 dark:text-white'
+                    : 'text-slate-500 hover:text-slate-900 dark:text-neutral-400 dark:hover:text-neutral-100'
+                }`}
+              >
+                <MessageCircle className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                <span>kali-chat-100m.db</span>
+              </button>
+            </div>
+          </div>
+
           <h1 className="text-center text-3xl font-semibold tracking-tight text-slate-900 dark:text-neutral-100 sm:text-4xl [text-wrap:balance]">
-            O que vamos construir hoje?
+            {isChatMode ? 'Sobre o que vamos conversar?' : 'O que vamos construir hoje?'}
           </h1>
           <p className="mt-2.5 text-center text-sm text-slate-500 dark:text-neutral-400">
-            Digite em português — tudo é gerado localmente pelo banco forjadb_pt.db, sem API.
+            {isChatMode
+              ? 'Modo conversa pura em português (sem código) — estudo, cálculos, histórias, gramática e Wikipédia PT-BR.'
+              : 'Digite em português — sites, apps, jogos e scripts gerados localmente pelo kali-coder-20m.db.'}
           </p>
 
           <div className="mt-7">{composer}</div>
@@ -689,7 +899,7 @@ export function ChatPanel({
           )}
 
           <div className="mt-5 grid gap-2.5 sm:grid-cols-2">
-            {STARTER_PROMPTS.map((item) => (
+            {prompts.map((item) => (
               <button
                 key={item.prompt}
                 onClick={() => handleSend(item.prompt)}
@@ -760,13 +970,28 @@ export function ChatPanel({
             return (
               <div key={msg.id} className="flex items-start gap-3.5">
                 <div
-                  className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white text-xs font-bold text-slate-800 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100"
+                  className={`mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs font-bold ${
+                    msg.modelId === 'kali-chat-100m.db'
+                      ? 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200'
+                      : 'border-slate-200 bg-white text-slate-800 dark:border-neutral-700 dark:bg-neutral-800 dark:text-neutral-100'
+                  }`}
                   aria-hidden="true"
                 >
-                  F
+                  {msg.modelId === 'kali-chat-100m.db' ? 'K' : 'F'}
                 </div>
 
                 <div className="min-w-0 flex-1 space-y-3">
+                  <div className="flex items-center gap-2 text-[11px] font-medium text-slate-400 dark:text-neutral-500">
+                    <span className={msg.modelId === 'kali-chat-100m.db' ? 'text-sky-600 dark:text-sky-400' : 'text-emerald-600 dark:text-emerald-400'}>
+                      {msg.modelId === 'kali-chat-100m.db' ? 'kali-chat-100m.db' : 'kali-coder-20m.db'}
+                    </span>
+                    {msg.wikiUsed && (
+                      <span className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400">
+                        <Globe className="h-3 w-3" />
+                        Wikipédia PT-BR
+                      </span>
+                    )}
+                  </div>
                   <p className="whitespace-pre-line text-[15px] leading-7 text-slate-800 dark:text-neutral-200">
                     {renderProse(msg.text)}
                   </p>
@@ -778,8 +1003,24 @@ export function ChatPanel({
                           key={qr}
                           type="button"
                           disabled={isThinking}
-                          onClick={() => handleSend(qr)}
-                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 disabled:opacity-40 dark:border-neutral-700 dark:bg-[#2a2a2a] dark:text-neutral-200 dark:hover:border-neutral-600 dark:hover:bg-[#333333]"
+                          onClick={() => {
+                            if (/^trocar\s+para\s+kali-coder/i.test(qr)) {
+                              onModelChange('coder');
+                              return;
+                            }
+                            if (/^trocar\s+para\s+kali-chat/i.test(qr)) {
+                              onModelChange('chat');
+                              return;
+                            }
+                            handleSend(qr);
+                          }}
+                          className={`rounded-xl border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-40 ${
+                            /^trocar\s+para\s+kali-coder/i.test(qr)
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                              : /^trocar\s+para\s+kali-chat/i.test(qr)
+                                ? 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-neutral-700 dark:bg-[#2a2a2a] dark:text-neutral-200 dark:hover:border-neutral-600 dark:hover:bg-[#333333]'
+                          }`}
                         >
                           {qr}
                         </button>
@@ -819,6 +1060,25 @@ export function ChatPanel({
                                 <p className="text-slate-600 dark:text-neutral-400">{st.detail}</p>
                               </div>
                             ))}
+                            {msg.wordBreakdown && msg.wordBreakdown.length > 0 && (
+                              <div className="border-t border-slate-200/80 pt-2.5 dark:border-neutral-700/80">
+                                <p className="mb-1.5 font-semibold text-slate-800 dark:text-neutral-100">
+                                  Análise palavra por palavra
+                                </p>
+                                <div className="space-y-1">
+                                  {msg.wordBreakdown.map((wb, i) => (
+                                    <p key={`${wb.word}-${i}`} className="text-[11px] text-slate-600 dark:text-neutral-400">
+                                      <strong className="text-slate-800 dark:text-neutral-200">{wb.word}</strong>
+                                      {wb.lemma && wb.lemma.toLowerCase() !== wb.word.toLowerCase() ? ` → ${wb.lemma}` : ''}{' '}
+                                      <span className="opacity-75">
+                                        ({wb.pos}{wb.tense ? ` · ${wb.tense}` : ''})
+                                      </span>
+                                      : {wb.meaning}
+                                    </p>
+                                  ))}
+                                </div>
+                              </div>
+                            )}
                           </div>
                         )}
                       </div>
@@ -1045,7 +1305,7 @@ export function ChatPanel({
 
           {!pendingAction && !isThinking && !catalogOpen && (
             <div className="flex flex-wrap items-center gap-1.5">
-              {getContextualSuggestions(activePlan ?? null).map((sug) => (
+              {(isChatMode ? CHAT_QUICK_CHIPS : getContextualSuggestions(activePlan ?? null)).map((sug) => (
                 <button
                   key={sug}
                   type="button"
@@ -1055,23 +1315,27 @@ export function ChatPanel({
                   {sug}
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() => {
-                  setCatalogCategory('recomendadas');
-                  setCatalogOpen(true);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200/90 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>+100 opções HTML</span>
-              </button>
+              {!isChatMode && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCatalogCategory('recomendadas');
+                    setCatalogOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-200/90 bg-emerald-50/70 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 transition-colors hover:bg-emerald-100 dark:border-emerald-900/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-900/50"
+                >
+                  <Sparkles className="h-3 w-3" />
+                  <span>+100 opções HTML</span>
+                </button>
+              )}
             </div>
           )}
 
           {composer}
           <p className="text-center text-[11px] text-slate-400 dark:text-neutral-500">
-            Processado 100% localmente pelo arquivo forjadb_pt.db · sem API externa
+            {isChatMode
+              ? 'kali-chat-100m.db · conversa pura em português (sem código) · Wikipédia PT-BR opcional'
+              : 'kali-coder-20m.db · código gerado localmente · sem API externa'}
           </p>
         </div>
       </div>

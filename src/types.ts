@@ -1,5 +1,7 @@
 export type OutputMode = 'single' | 'separated';
 
+export type ActiveModel = 'coder' | 'chat';
+
 export type WorkspaceView = 'studio' | 'assets' | 'database';
 
 export type CodeTab = 'preview' | 'index.html' | 'style.css' | 'script.js' | 'diff' | 'review' | 'assets';
@@ -166,6 +168,10 @@ export interface ChatMessage {
   diff?: CodeDiff;
   bookmarklet?: string;
   attachment?: { name: string; size: number; language: string };
+  modelId?: string;
+  wordBreakdown?: { word: string; lemma: string; pos: string; tense: string; meaning: string }[];
+  activatedNeurons?: string[];
+  wikiUsed?: boolean;
 }
 
 export interface MemoryFact {
@@ -217,6 +223,7 @@ export interface ConversationThread {
   title: string;
   updatedAt: number;
   mode: OutputMode;
+  model?: ActiveModel;
   pendingBrief?: PendingBrief | null;
   memory?: ConversationMemory;
   messages: ChatMessage[];

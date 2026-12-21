@@ -1528,7 +1528,19 @@ export function routeUserMessage(
       (brInput.isLongMessage || brInput.clauses.length > 1) &&
       brInput.clauses.some((cl) => Boolean(extractNaturalTextIntent(cl)));
 
-    if (isDirectDevPatch && !hasTextIntentInLong) {
+    const isActiveGame =
+      activePlan.blueprintId.startsWith('three_') ||
+      /\b(dino|snake|cobrinha|flappy|pong|breakout|space|invaders|2048|hangman|forca|mines|memory|tictactoe|velha|rps|jokenpo|tiro|nave|shooter|three|3d|corrida|arena|aventura|jogo|game)\b/i.test(
+        `${activePlan.blueprintId} ${activePlan.customTitle}`
+      );
+    const isPriorityGameAction =
+      isActiveGame &&
+      !isCompound &&
+      /\b(primeira\s+pessoa|1a?\s*pessoa|fps|cockpit|visao\s+interna|terceira\s+pessoa|3a?\s*pessoa|visao\s+atras|visao\s+de\s+cima|top\s*down|aerea|camera\s+(?:normal|3d|atras)|modo\s+(?:2d|3d|noite)|perspectiva\s*3d|efeito\s*3d|noite\s+com\s+neon|cyberpunk|de\s+noite|chefe|chefao|boss|tiro\s+duplo|tiro\s+triplo|final\s+de\s+chegada|linha\s+de\s+chegada|chegada|vidas?|escudo|invencivel|imortal|pausa|pausar|pause|super\s*bomba|bomba|mais\s+rapido|mais\s+devagar|mais\s+facil|mais\s+dificil|chuva|chover|neve|nevar|estrelas?|ceu\s+estrelado|botoes?\s+de\s+movimento|controle(?:s)?\s+na\s+tela)\b/i.test(
+        norm
+      );
+
+    if (isDirectDevPatch && !hasTextIntentInLong && !isPriorityGameAction) {
       const dbContext = db.querySuperbaseContext(rawTrimmed);
       const devPatch = processDevIaRequest({
         prompt: brInput.expanded || rawTrimmed,

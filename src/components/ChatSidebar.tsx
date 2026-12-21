@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import {
+  Code2,
   Database,
   Download,
   Image as ImageIcon,
@@ -26,6 +27,7 @@ interface ChatSidebarProps {
   onDeleteAllThreads: () => void;
   onChangeView: (view: WorkspaceView) => void;
   onDownloadDb: () => void;
+  onDownloadChatDb: () => void;
   onToggleDark: () => void;
 }
 
@@ -43,6 +45,7 @@ export function ChatSidebar({
   onDeleteAllThreads,
   onChangeView,
   onDownloadDb,
+  onDownloadChatDb,
   onToggleDark,
 }: ChatSidebarProps) {
   const [confirmClearAll, setConfirmClearAll] = useState(false);
@@ -145,7 +148,11 @@ export function ChatSidebar({
                       onClick={() => onSelectThread(t.id)}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
-                      <MessageSquare className="h-3.5 w-3.5 shrink-0 opacity-60" />
+                      {t.model === 'chat' ? (
+                        <MessageSquare className="h-3.5 w-3.5 shrink-0 text-sky-500 opacity-85" />
+                      ) : (
+                        <Code2 className="h-3.5 w-3.5 shrink-0 text-emerald-500 opacity-80" />
+                      )}
                       <span className="truncate">{t.title}</span>
                     </button>
                     <button
@@ -197,10 +204,20 @@ export function ChatSidebar({
 
           <button
             onClick={onDownloadDb}
-            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm text-slate-600 transition-colors hover:bg-slate-200/50 hover:text-slate-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-200"
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-slate-600 transition-colors hover:bg-slate-200/50 hover:text-slate-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-200"
+            title="Baixar banco de código kali-coder-20m.db"
           >
-            <Download className="h-4 w-4 shrink-0" />
-            <span>Baixar .db</span>
+            <Download className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span className="truncate">kali-coder-20m.db</span>
+          </button>
+
+          <button
+            onClick={onDownloadChatDb}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-slate-600 transition-colors hover:bg-slate-200/50 hover:text-slate-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-200"
+            title="Baixar banco conversacional kali-chat-100m.db"
+          >
+            <Download className="h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+            <span className="truncate">kali-chat-100m.db</span>
           </button>
 
           <button

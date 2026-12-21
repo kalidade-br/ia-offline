@@ -1249,7 +1249,7 @@ export const HTML_SUGGESTION_CATALOG: HtmlSuggestionItem[] = [
   },
   {
     id: 'game-neon-night',
-    label: 'Noite com Neon (3D)',
+    label: 'Noite com Neon',
     phrase: 'deixa de noite com neon',
     description: 'Iluminação noturna vibrante estilo cyberpunk',
     category: 'jogos',
@@ -1260,9 +1260,9 @@ export const HTML_SUGGESTION_CATALOG: HtmlSuggestionItem[] = [
     id: 'game-fps',
     label: 'Câmera em Primeira Pessoa',
     phrase: 'câmera em primeira pessoa',
-    description: 'Muda a visão para FPS em jogos 3D',
+    description: 'Ativa visão FPS / cockpit (3D real ou perspectiva 3D em jogos 2D)',
     category: 'jogos',
-    tags: ['jogo', '3d', 'camera', 'primeira pessoa', 'fps'],
+    tags: ['jogo', '3d', '2d', 'camera', 'primeira pessoa', 'fps'],
     scope: 'game',
   },
   {

@@ -223,8 +223,8 @@ export function buildIntelligentFallback(
         )
       : pickFreshReply(
           [
-            `${namePrefix}mantenho **"${activePlan.customTitle}"** intacto. Posso colocar **botões de movimento na tela** (embaixo, nas laterais ou no canto que preferir), mudar **cores/fundo**, adicionar **final de chegada**, **vidas/escudo**, **pausa** ou **chuva/estrelas**. O que quer ajustar?`,
-            `${namePrefix}me diz certinho como quer mudar **"${activePlan.customTitle}"** — controles na tela, velocidade, dificuldade, cor, vidas ou algum efeito visual — que eu aplico direto no código sem apagar seu jogo.`,
+            `${namePrefix}mantenho **"${activePlan.customTitle}"** intacto. Posso ativar **câmera em 1ª/3ª pessoa ou visão de cima**, deixar de **noite com neon**, colocar **botões de movimento na tela**, **final de chegada**, **vidas/escudo**, **chefe (boss)**, **pausa**, **super bomba** ou **chuva/estrelas**. O que quer ajustar?`,
+            `${namePrefix}me diz certinho como quer mudar **"${activePlan.customTitle}"** — câmera, noite neon, controles na tela, velocidade, dificuldade, cor, vidas, boss ou efeitos visuais — que eu aplico direto no código sem apagar seu jogo.`,
           ],
           recentReplies
         );
@@ -234,7 +234,7 @@ export function buildIntelligentFallback(
         ? ['Deixa de noite com neon', 'Câmera em primeira pessoa', 'Coloca chuva', 'Coloca chefe (boss)']
         : isShooterActive
         ? ['Adiciona botões de movimento embaixo', 'Tiro vermelho', 'Tiro duplo', 'Coloca chefe (boss)']
-        : ['Adiciona botões de movimento embaixo', 'Coloca final de chegada', 'Coloca 3 vidas', 'Adiciona botão de pausa'],
+        : ['Câmera em primeira pessoa', 'Adiciona botões de movimento embaixo', 'Coloca final de chegada', 'Coloca 3 vidas'],
       thinkingSteps: [
         { step: 1, title: is3DActive ? 'Análise contextual (jogo 3D ativo)' : 'Análise contextual (jogo ativo)', detail: `Jogo ativo: "${activePlan.customTitle}". Neural: ${nnTopLabel || 'n/a'} (${(nnProb * 100).toFixed(1)}%). ${elapsed} ms.` },
       ],

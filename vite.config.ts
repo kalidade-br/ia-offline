@@ -17,12 +17,18 @@ export default defineConfig(() => {
         configureServer(server) {
           server.middlewares.use(async (req, res, next) => {
             const urlPath = (req.url || '').split('?')[0];
-            if (urlPath !== '/api/dev-ia' && urlPath !== '/api/dev-ia.js') {
+            let handlerPath: string | null = null;
+            if (urlPath === '/api/dev-ia' || urlPath === '/api/dev-ia.js') {
+              handlerPath = './api/dev-ia.js';
+            } else if (urlPath === '/api/kali-chat' || urlPath === '/api/kali-chat.js') {
+              handlerPath = './api/kali-chat.js';
+            }
+            if (!handlerPath) {
               next();
               return;
             }
             try {
-              const mod = await import('./api/dev-ia.js');
+              const mod = await import(handlerPath);
               await mod.default(req, res);
             } catch (err) {
               res.statusCode = 500;

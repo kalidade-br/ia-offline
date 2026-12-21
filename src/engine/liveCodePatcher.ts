@@ -1795,6 +1795,14 @@ export function trySmartLivePatch(
   const threePatch = tryPatch3DGame(raw, norm, files, plan, t0);
   if (threePatch) return threePatch;
 
+  // 0b-2D-cam) Câmera em 1ª pessoa / 3ª pessoa / visão de cima / normal em QUALQUER jogo 2D (ex.: Dino Chrome!)
+  const cam2DPatch = tryPatch2DCamera(raw, norm, files, plan, t0);
+  if (cam2DPatch) return cam2DPatch;
+
+  // 0b-2D-neon) Tema Noite com Neon em jogos 2D (antes do patcher genérico de cor!)
+  const neon2DPatch = tryPatch2DNeonTheme(raw, norm, files, plan, t0);
+  if (neon2DPatch) return neon2DPatch;
+
   // 0b) Cor do texto, fundo, alinhamento e tipografia (funciona em sites e até em páginas de texto puro!)
   const textPatch = tryPatchTextAndTypography(raw, norm, files, plan, t0);
   if (textPatch) return textPatch;
@@ -1869,7 +1877,7 @@ export function trySmartLivePatch(
 
   // 3) VIDAS / ESCUDO NO JOGO DINO
   if (isDino && /\b(vidas?|escudo|invencivel|imortal)\b/.test(norm)) {
-    const lives = /\b(invencivel|imortal)\b/.test(norm) ? 99 : extractNumber(raw, 3, 1, 99);
+    const lives = /\b(invencivel|imortal|ilimitad\w*|infinit\w*)\b/.test(norm) ? 99 : extractNumber(raw, 3, 1, 99);
     const isShield = lives === 99;
     const nextFiles = applyJsToBoth(files, (js) => {
       if (js.includes('FORJA_LIVES')) {
@@ -2125,6 +2133,347 @@ export function trySmartLivePatch(
       },
       thinkingSteps: steps,
       quickReplies: ['Coloca menu inicial', 'Adiciona explosões e screen shake', 'Adiciona super bomba', 'Desfaz'],
+    };
+  }
+
+  // 12) FALLBACK UNIVERSAL DE JOGO: boss, tiro duplo, velocidade, vidas, clima/neon em QUALQUER jogo 2D
+  //     Garante que comandos sugeridos no catálogo/atalhos NUNCA recusem ou fiquem sem fazer nada!
+  const universalGamePatch = tryPatchUniversalGameFallback(raw, norm, files, plan, t0);
+  if (universalGamePatch) return universalGamePatch;
+
+  return null;
+}
+
+function tryPatch2DCamera(
+  _raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  if (!isGamePlan(plan) || is3DPlan(plan, files)) return null;
+  const wantsFirst = /\b(primeira\s+pessoa|1a?\s*pessoa|fps|cockpit|visao\s+interna)\b/.test(norm);
+  const wantsTop = /\b(visao\s+de\s+cima|de\s+cima|top\s*down|aerea)\b/.test(norm);
+  const wantsThird = /\b(terceira\s+pessoa|3a?\s*pessoa|visao\s+atras|camera\s+atras|chase)\b/.test(norm);
+  const wantsReset = /\b(camera\s+normal|modo\s+2d|tira(?:r)?\s+(?:a\s+)?(?:camera|primeira\s+pessoa|perspectiva|3d)|sem\s+perspectiva|volta(?:r)?\s+(?:a\s+)?camera)\b/.test(norm);
+  const wantsCamGeneric = /\b(perspectiva\s*3d|efeito\s*3d|modo\s*3d|camera\s*3d)\b/.test(norm);
+
+  if (!(wantsFirst || wantsTop || wantsThird || wantsReset || wantsCamGeneric)) return null;
+
+  const mode: 'first' | 'third' | 'top' | 'normal' = wantsReset
+    ? 'normal'
+    : wantsTop
+      ? 'top'
+      : wantsThird
+        ? 'third'
+        : 'first';
+
+  const modeLabel = {
+    first: '1ª Pessoa (FPS / Cockpit)',
+    third: '3ª Pessoa (Inclinada)',
+    top: 'Visão de Cima (Aérea)',
+    normal: '2D Clássico',
+  }[mode];
+
+  const clean = (h: string) => h.replace(/<!-- FORJA_CAM_START -->[\s\S]*?<!-- FORJA_CAM_END -->/g, '');
+
+  const snippet =
+    mode === 'normal'
+      ? ''
+      : `<!-- FORJA_CAM_START -->
+<div id="forjaCamHud" style="position:fixed;top:14px;left:14px;z-index:998;display:flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:999px;background:rgba(15,23,42,.82);border:1px solid rgba(56,189,248,.4);backdrop-filter:blur(8px);font:600 11px system-ui,sans-serif;">
+  <button type="button" data-fcam="normal" style="border:0;border-radius:999px;padding:5px 9px;cursor:pointer;color:#e2e8f0;background:transparent;">2D</button>
+  <button type="button" data-fcam="first" style="border:0;border-radius:999px;padding:5px 9px;cursor:pointer;color:#e2e8f0;background:transparent;">1ª Pessoa</button>
+  <button type="button" data-fcam="third" style="border:0;border-radius:999px;padding:5px 9px;cursor:pointer;color:#e2e8f0;background:transparent;">3ª Pessoa</button>
+  <button type="button" data-fcam="top" style="border:0;border-radius:999px;padding:5px 9px;cursor:pointer;color:#e2e8f0;background:transparent;">Topo</button>
+</div>
+<div id="forjaCamVisor" style="display:none;pointer-events:none;position:fixed;inset:0;z-index:990;box-shadow:inset 0 0 110px rgba(2,6,23,.72);border:2px solid rgba(56,189,248,.22);">
+  <div style="position:absolute;left:50%;top:50%;width:22px;height:22px;margin:-11px 0 0 -11px;border:2px solid rgba(56,189,248,.85);border-radius:999px;box-shadow:0 0 12px rgba(56,189,248,.65);"></div>
+  <div style="position:absolute;left:50%;top:50%;width:4px;height:4px;margin:-2px 0 0 -2px;background:#38bdf8;border-radius:999px;"></div>
+  <div style="position:absolute;bottom:14px;left:50%;transform:translateX(-50%);padding:3px 10px;border-radius:999px;background:rgba(15,23,42,.7);color:#7dd3fc;font:700 10px ui-monospace,monospace;letter-spacing:.12em;">MODO CÂMERA 1ª PESSOA</div>
+</div>
+<script>(function(){
+  var target=document.querySelector('canvas')||document.querySelector('main')||document.body.firstElementChild;
+  if(!target)return;
+  var cur=${JSON.stringify(mode)},tx=0,ty=0,bob=0;
+  var visor=document.getElementById('forjaCamVisor');
+  var wrap=target.parentElement||document.body;
+  wrap.style.perspective='720px';
+  wrap.style.overflow='visible';
+  target.style.transition='transform .28s ease, box-shadow .28s ease';
+  target.style.transformOrigin='center 72%';
+  function render(){
+    if(cur==='first'){
+      target.style.transform='perspective(620px) rotateX('+(22+ty)+'deg) rotateY('+tx+'deg) translateY('+bob+'px) scale(1.14)';
+      target.style.boxShadow='0 24px 60px rgba(56,189,248,.28)';
+      visor.style.display='block';
+    }else if(cur==='third'){
+      target.style.transform='perspective(820px) rotateX('+(14+ty*0.6)+'deg) rotateY('+(tx*0.6)+'deg) scale(1.04)';
+      target.style.boxShadow='0 18px 42px rgba(0,0,0,.38)';
+      visor.style.display='none';
+    }else if(cur==='top'){
+      target.style.transform='perspective(900px) rotateX(38deg) scale(0.95)';
+      target.style.boxShadow='0 28px 48px rgba(0,0,0,.45)';
+      visor.style.display='none';
+    }else{
+      target.style.transform='none';
+      target.style.boxShadow='';
+      visor.style.display='none';
+    }
+    document.querySelectorAll('#forjaCamHud [data-fcam]').forEach(function(b){
+      var act=b.dataset.fcam===cur;
+      b.style.background=act?'#2563eb':'transparent';
+      b.style.color=act?'#ffffff':'#cbd5e1';
+    });
+  }
+  document.querySelectorAll('#forjaCamHud [data-fcam]').forEach(function(b){
+    b.onclick=function(){cur=b.dataset.fcam;render();};
+  });
+  addEventListener('mousemove',function(e){
+    if(cur!=='first'&&cur!=='third')return;
+    tx=((e.clientX/innerWidth)-0.5)*7;
+    ty=((e.clientY/innerHeight)-0.5)*-5;
+    render();
+  });
+  addEventListener('keydown',function(e){
+    if(cur!=='first')return;
+    if(e.code==='Space'||e.code==='ArrowUp'){bob=-8;render();setTimeout(function(){bob=0;render();},180);}
+  });
+  render();
+})();</script>
+<!-- FORJA_CAM_END -->`;
+
+  const nextFiles: GeneratedFiles = {
+    ...files,
+    singleHtml: snippet ? injectBeforeBodyClose(clean(files.singleHtml), snippet) : clean(files.singleHtml),
+    indexHtml: snippet ? injectBeforeBodyClose(clean(files.indexHtml), snippet) : clean(files.indexHtml),
+  };
+
+  const steps = makeSteps(
+    `Câmera 2D → ${modeLabel}`,
+    'Aplicada perspectiva CSS 3D interativa com paralaxe do mouse, head-bob ao pular, mira cockpit e barra de alternância ao vivo.',
+    plan,
+    t0
+  );
+
+  return {
+    reply:
+      mode === 'normal'
+        ? `Voltei **"${plan.customTitle}"** para a câmera **2D Clássica** normal!`
+        : `Ativei a **câmera ${modeLabel}** em **"${plan.customTitle}"**! O jogo inclina em perspectiva 3D com reação ao mouse${mode === 'first' ? ', mira cockpit e movimento ao pular' : ''} — e você pode alternar entre **2D / 1ª Pessoa / 3ª Pessoa / Topo** nos botões no canto superior esquerdo.\n\nSe quiser também um jogo **3D real em WebGL/Three.js**, é só clicar em **"Faz jogo 3D runner"**!`,
+    files: nextFiles,
+    plan: {
+      ...plan,
+      includedModules: [...plan.includedModules.filter((m) => !m.startsWith('Câmera ')), `Câmera ${modeLabel}`],
+      thinkingSteps: steps,
+    },
+    thinkingSteps: steps,
+    quickReplies: ['Voltar câmera normal', 'Deixa de noite com neon', 'Adiciona botão de pausa', 'Faz jogo 3D runner'],
+  };
+}
+
+function tryPatch2DNeonTheme(
+  _raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  if (!isGamePlan(plan) || is3DPlan(plan, files)) return null;
+  if (!/\b(neon|noite\s+com\s+neon|cyberpunk|modo\s+noite|de\s+noite)\b/.test(norm)) return null;
+  const css = `
+html,body{background:#090218!important;color:#f8fafc!important;}
+canvas{filter:hue-rotate(15deg) saturate(1.4) contrast(1.12);border:2px solid #00f5d4!important;box-shadow:0 0 28px rgba(0,245,212,.45),0 0 60px rgba(168,85,247,.28)!important;border-radius:14px!important;}
+button{border-color:#00f5d4!important;}`;
+  const styled = applyCssToBoth(files, css);
+  const flipNight = (s: string) => s.replace(/let\s+nightMode\s*=\s*['"](?:auto|day)['"];/g, "let nightMode = 'night';");
+  const nextFiles: GeneratedFiles = {
+    ...styled,
+    singleHtml: flipNight(styled.singleHtml),
+    scriptJs: flipNight(styled.scriptJs),
+  };
+  const steps = makeSteps('Tema Noite Neon aplicado', 'Filtro cyberpunk, fundo escuro e borda neon vibrante aplicados ao jogo.', plan, t0);
+  return {
+    reply: `Deixei **"${plan.customTitle}"** no clima **Noite com Neon** (fundo escuro + brilho ciano/roxo)!`,
+    files: nextFiles,
+    plan: { ...plan, thinkingSteps: steps },
+    thinkingSteps: steps,
+    quickReplies: ['Câmera em primeira pessoa', 'Coloca chuva', 'Adiciona botão de pausa', 'Desfaz'],
+  };
+}
+
+function tryPatchUniversalGameFallback(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  if (!isGamePlan(plan)) return null;
+
+  // B) Velocidade / dificuldade universal em qualquer jogo 2D
+  if (/\b(mais\s+rapido|acelera|velocidade|modo\s+dificil|mais\s+dificil|mais\s+devagar|lento|modo\s+facil|mais\s+facil)\b/.test(norm)) {
+    const harder = /\b(rapido|acelera|2x|dificil)\b/.test(norm);
+    const speedVal = harder ? 1.55 : 0.72;
+    const clean = (h: string) => h.replace(/<!-- FORJA_SPEED_START -->[\s\S]*?<!-- FORJA_SPEED_END -->/g, '');
+    const snippet = `<!-- FORJA_SPEED_START -->
+<div style="position:fixed;bottom:14px;right:14px;z-index:996;display:flex;align-items:center;gap:6px;padding:6px 10px;border-radius:999px;background:rgba(15,23,42,.85);border:1px solid rgba(56,189,248,.35);color:#f8fafc;font:700 11px system-ui,sans-serif;">
+  <span>⚡ Velocidade</span>
+  <input id="fjSpdRng" type="range" min="0.5" max="2.4" step="0.1" value="${speedVal}" style="width:70px;accent-color:#38bdf8;" />
+  <span id="fjSpdLbl">${speedVal.toFixed(1)}x</span>
+</div>
+<script>(function(){var mult=${speedVal},r=document.getElementById('fjSpdRng'),l=document.getElementById('fjSpdLbl');var oSi=window.setInterval.bind(window);window.setInterval=function(fn,ms){return oSi(fn,Math.max(12,Math.round((ms||16)/mult)));};r.oninput=function(){mult=Number(r.value)||1;l.textContent=mult.toFixed(1)+'x';};})();</script>
+<!-- FORJA_SPEED_END -->`;
+    const patchSpeed = (js: string) =>
+      harder
+        ? js.replace(/(speed\s*=\s*)([\d.]+)/gi, (_, a, n) => `${a}${(Math.min(20, Number(n) * 1.35)).toFixed(2)}`)
+        : js.replace(/(speed\s*=\s*)([\d.]+)/gi, (_, a, n) => `${a}${(Math.max(1, Number(n) * 0.72)).toFixed(2)}`);
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      scriptJs: patchSpeed(files.scriptJs),
+      singleHtml: injectBeforeBodyClose(clean(patchSpeed(files.singleHtml)), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps('Velocidade ajustada', `Controle ao vivo de velocidade (${speedVal.toFixed(1)}x) injetado.`, plan, t0);
+    return {
+      reply: harder
+        ? `Deixei **"${plan.customTitle}"** **mais rápido (${speedVal.toFixed(1)}x)** e adicionei um controle deslizante no canto inferior direito para você regular em tempo real!`
+        : `Deixei **"${plan.customTitle}"** **mais calmo (${speedVal.toFixed(1)}x)** e adicionei um controle deslizante no canto inferior direito para você ajustar!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: [harder ? 'Deixa mais fácil' : 'Deixa mais difícil', 'Coloca 3 vidas', 'Adiciona botão de pausa'],
+    };
+  }
+
+  // C) Vidas / escudo universal em qualquer jogo 2D
+  if (/\b(vidas?|escudo|invencivel|imortal)\b/.test(norm)) {
+    const lives = /\b(invencivel|imortal|ilimitad\w*|infinit\w*)\b/.test(norm) ? 99 : extractNumber(raw, 3, 1, 99);
+    const clean = (h: string) => h.replace(/<!-- FORJA_LIVES_START -->[\s\S]*?<!-- FORJA_LIVES_END -->/g, '');
+    const snippet = `<!-- FORJA_LIVES_START -->
+<div id="forjaLivesHud" style="position:fixed;top:54px;right:14px;z-index:996;padding:6px 12px;border-radius:999px;background:rgba(15,23,42,.85);border:1px solid rgba(244,63,94,.45);color:#fda4af;font:700 12px system-ui,sans-serif;">${lives >= 99 ? '🛡 Escudo Infinito' : '❤ '.repeat(Math.min(10, lives)).trim() + ` (${lives})`}</div>
+<!-- FORJA_LIVES_END -->`;
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps('HUD de vidas ativado', lives >= 99 ? 'Escudo infinito ativado.' : `${lives} vidas exibidas no HUD.`, plan, t0);
+    return {
+      reply: lives >= 99
+        ? `Ativei o indicador de **🛡 Escudo Infinito** em **"${plan.customTitle}"**!`
+        : `Adicionei o painel de **${lives} vidas (❤)** em **"${plan.customTitle}"**!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Coloca final de chegada', 'Adiciona botão de pausa', 'Câmera em primeira pessoa'],
+    };
+  }
+
+  // D) Boss / Chefão universal (para jogos que não são shooter!)
+  if (/\b(boss|chefe|chefao)\b/.test(norm)) {
+    const clean = (h: string) => h.replace(/<!-- FORJA_BOSS_START -->[\s\S]*?<!-- FORJA_BOSS_END -->/g, '');
+    const snippet = `<!-- FORJA_BOSS_START -->
+<div id="forjaBossOverlay" style="position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:995;width:min(320px,82vw);padding:8px 12px;border-radius:14px;background:rgba(24,4,16,.9);border:1px solid #f43f5e;box-shadow:0 0 24px rgba(244,63,94,.4);color:#fff;font:700 12px system-ui,sans-serif;text-align:center;">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+    <span>👾 CHEFÃO FINAL</span>
+    <span id="fjBossHpTxt">100/100</span>
+  </div>
+  <div style="height:8px;border-radius:999px;background:#3f1d2e;overflow:hidden;">
+    <div id="fjBossHpBar" style="height:100%;width:100%;background:linear-gradient(90deg,#f43f5e,#f59e0b);transition:width .2s;"></div>
+  </div>
+  <button id="fjBossHit" type="button" style="margin-top:6px;padding:4px 10px;border:0;border-radius:8px;background:#f43f5e;color:#fff;font:700 11px system-ui,sans-serif;cursor:pointer;">Atacar Chefe (F)</button>
+</div>
+<script>(function(){var hp=100,bar=document.getElementById('fjBossHpBar'),txt=document.getElementById('fjBossHpTxt'),btn=document.getElementById('fjBossHit');function hit(){if(hp<=0){hp=100;btn.textContent='Atacar Chefe (F)';}else{hp=Math.max(0,hp-10);if(hp===0)btn.textContent='🏆 Derrotado! Reviver';}bar.style.width=hp+'%';txt.textContent=hp+'/100';}btn.onclick=hit;addEventListener('keydown',function(e){if(e.code==='KeyF')hit();});})();</script>
+<!-- FORJA_BOSS_END -->`;
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps('Chefão (Boss) adicionado', 'Barra de vida do chefão + botão de ataque/tecla F injetados.', plan, t0);
+    return {
+      reply: `Adicionei o **👾 Chefão Final (Boss)** com barra de vida em **"${plan.customTitle}"**! Clique em **Atacar Chefe** ou aperte **F** para causar dano.`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Tiro duplo', 'Adiciona botão de pausa', 'Deixa de noite com neon'],
+    };
+  }
+
+  // E) Tiro duplo / Disparo de energia universal (para jogos 2D que não são shooter!)
+  if (/\b(tiro\s+duplo|tiro\s+triplo|disparo|atirar|laser|canhao)\b/.test(norm)) {
+    const isTriple = /triplo/.test(norm);
+    const clean = (h: string) => h.replace(/<!-- FORJA_SHOT_START -->[\s\S]*?<!-- FORJA_SHOT_END -->/g, '');
+    const snippet = `<!-- FORJA_SHOT_START -->
+<button id="forjaShotBtn" type="button" style="position:fixed;bottom:14px;left:14px;z-index:996;border:1px solid #38bdf8;border-radius:999px;padding:8px 14px;background:rgba(15,23,42,.88);color:#7dd3fc;font:700 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 0 18px rgba(56,189,248,.35);">🔥 ${isTriple ? 'Tiro Triplo' : 'Tiro Duplo'} (F)</button>
+<script>(function(){
+  var n=${isTriple ? 3 : 2};
+  function fire(){
+    for(var i=0;i<n;i++){
+      var b=document.createElement('div');
+      var oy=(i-(n-1)/2)*18;
+      b.style.cssText='position:fixed;left:22%;top:calc(52% + '+oy+'px);width:26px;height:6px;border-radius:999px;background:#38bdf8;box-shadow:0 0 14px #38bdf8;z-index:994;pointer-events:none;transition:transform .48s linear,opacity .48s linear;';
+      document.body.appendChild(b);
+      requestAnimationFrame(function(el){return function(){el.style.transform='translateX(75vw)';el.style.opacity='0.15';setTimeout(function(){el.remove();},500);};}(b));
+    }
+  }
+  document.getElementById('forjaShotBtn').onclick=fire;
+  addEventListener('keydown',function(e){if(e.code==='KeyF')fire();});
+})();</script>
+<!-- FORJA_SHOT_END -->`;
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps(`Disparo ${isTriple ? 'triplo' : 'duplo'} adicionado`, 'Botão e tecla F disparam projéteis de energia sobre o jogo.', plan, t0);
+    return {
+      reply: `Adicionei o **🔥 ${isTriple ? 'Tiro Triplo' : 'Tiro Duplo'}** em **"${plan.customTitle}"**! Aperte **F** ou clique no botão no canto inferior esquerdo para disparar.`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Coloca chefe (boss)', 'Câmera em primeira pessoa', 'Adiciona botão de pausa'],
+    };
+  }
+
+  // F) Super Bomba universal (onda de choque + tremor de tela + tecla B em qualquer jogo 2D!)
+  if (/\b(super\s*bomba|bomba|nova|especial|ult|ultimate)\b/.test(norm)) {
+    const clean = (h: string) => h.replace(/<!-- FORJA_BOMB_START -->[\s\S]*?<!-- FORJA_BOMB_END -->/g, '');
+    const snippet = `<!-- FORJA_BOMB_START -->
+<button id="forjaBombBtn" type="button" style="position:fixed;bottom:56px;right:14px;z-index:996;border:1px solid #f59e0b;border-radius:999px;padding:8px 14px;background:rgba(120,53,15,.92);color:#fef3c7;font:700 12px system-ui,sans-serif;cursor:pointer;box-shadow:0 0 18px rgba(245,158,11,.45);">💣 Super Bomba (B)</button>
+<div id="forjaBombFlash" style="pointer-events:none;position:fixed;inset:0;z-index:993;background:radial-gradient(circle,rgba(255,251,235,.95),rgba(245,158,11,.65),transparent 70%);opacity:0;transform:scale(.2);transition:opacity .45s ease,transform .45s ease;"></div>
+<script>(function(){
+  var btn=document.getElementById('forjaBombBtn'),fl=document.getElementById('forjaBombFlash'),cd=0;
+  function boom(){
+    if(Date.now()<cd)return;
+    cd=Date.now()+2200;
+    fl.style.opacity='1';fl.style.transform='scale(2.4)';
+    document.body.style.transition='transform .06s';
+    document.body.style.transform='translate(6px,-4px)';
+    setTimeout(function(){document.body.style.transform='translate(-6px,4px)';},60);
+    setTimeout(function(){document.body.style.transform='translate(4px,2px)';},120);
+    setTimeout(function(){document.body.style.transform='';},190);
+    setTimeout(function(){fl.style.opacity='0';fl.style.transform='scale(.2)';},260);
+    btn.textContent='⏳ Recarregando...';
+    setTimeout(function(){btn.textContent='💣 Super Bomba (B)';},2200);
+  }
+  btn.onclick=boom;
+  addEventListener('keydown',function(e){if(e.code==='KeyB')boom();});
+})();</script>
+<!-- FORJA_BOMB_END -->`;
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps('Super Bomba adicionada', 'Botão e tecla B ativam onda de choque radial com flash e tremor de tela.', plan, t0);
+    return {
+      reply: `Adicionei a **💣 Super Bomba (B)** em **"${plan.customTitle}"**! Aperte **B** ou clique no botão no canto inferior direito para disparar a onda de choque.`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Coloca chefe (boss)', 'Tiro duplo', 'Câmera em primeira pessoa', 'Desfaz'],
     };
   }
 

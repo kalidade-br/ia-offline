@@ -9,8 +9,52 @@ import {
   maskBase64Blobs,
 } from './_largeFileAnalyzer.js';
 import { lookupWebStandard, WEB_STANDARDS } from './_webStandardsData.js';
+import { injectBase64Image, patchGameSystem } from './_gameSystems.js';
+import { buildUniversalGame } from './_universalGameBuilder.js';
+import {
+  analyzeUserRequest,
+  buildSpeakingCharacterSvg,
+  synthesizeComposedPatch,
+} from './_compositionalPlanner.js';
+import { CAPABILITIES_MATRIX } from './_capabilitiesMatrix.js';
+import { applyWebCraft } from './_webCraftEngine.js';
+import {
+  SVG_ARCHETYPES,
+  SVG_PALETTES,
+  SVG_WEAPONS,
+  SVG_POSES,
+  SVG_BADGES,
+  SVG_FX,
+  SVG_TOTAL_COMBINATIONS,
+  generateSvgVariant,
+  findSpriteForPrompt,
+  searchSvgCatalog,
+} from './_svgCatalog.js';
 
-export { SCRIPT_TEMPLATES, WEB_STANDARDS, explainCode, lookupWebStandard };
+export {
+  SCRIPT_TEMPLATES,
+  WEB_STANDARDS,
+  CAPABILITIES_MATRIX,
+  SVG_ARCHETYPES,
+  SVG_PALETTES,
+  SVG_WEAPONS,
+  SVG_POSES,
+  SVG_BADGES,
+  SVG_FX,
+  SVG_TOTAL_COMBINATIONS,
+  generateSvgVariant,
+  findSpriteForPrompt,
+  searchSvgCatalog,
+  injectBase64Image,
+  patchGameSystem,
+  buildUniversalGame,
+  analyzeUserRequest,
+  buildSpeakingCharacterSvg,
+  synthesizeComposedPatch,
+  explainCode,
+  lookupWebStandard,
+  applyWebCraft,
+};
 
 const PT_COLORS = {
   preto: '#09090b', preta: '#09090b',
@@ -611,6 +655,40 @@ function applySingleInstruction(code, instruction, language, steps, changes) {
     }
   }
 
+  // --- C2) DEIXAR SÓ UM TEXTO ESPECÍFICO ("deixa só escrito 'hello word!'", "remova todo texto e deixa hello word") ---
+  if (language === 'html') {
+    const onlyTextPatterns = [
+      /^(?:remova|remove|apaga|apague|tira|tire|limpa|limpe|deleta|delete)\s+(?:todo\s+(?:o\s+)?texto|tudo(?:\s+o\s+texto)?)\s+(?:e\s+)?(?:deixa|deixe|coloca|coloque|bota|bote|escreve|escreva|poe|põe|muda\s+para|fica(?:\s+com)?)\s+(?:s[oó]\s+|apenas\s+|somente\s+)?(?:escrito\s+|a\s+frase\s+|o\s+texto\s+)?(.+)$/i,
+      /^(?:deixa|deixe|coloca|coloque|bota|bote|muda|mude|poe|põe|fica(?:\s+com)?)\s+(?:s[oó]|apenas|somente)\s+(?:escrito|escrevendo|com\s+o\s+texto|com\s+a\s+frase|o\s+texto|a\s+frase)\s*[:\-]?\s*(.+)$/i,
+      /^(?:troca|troque|substitui|substitua|muda|mude|altera|altere)\s+(?:todo\s+(?:o\s+)?texto|tudo(?:\s+que\s+ta\s+escrito)?)\s+(?:por|para|pra)\s+(.+)$/i,
+      /^(?:s[oó]|apenas|somente)\s+(?:escreve|escreva|escrito|o\s+texto|a\s+frase)\s*[:\-]?\s*(.+)$/i,
+      /^(?:deixa|deixe)\s+(?:s[oó]|apenas|somente)\s+["“'‘`]([^"”'’`]+)["”'’`]/i,
+      /^(?:escreve|escreva)\s+(?:s[oó]|apenas|somente)\s+(.+)$/i,
+    ];
+    for (const rx of onlyTextPatterns) {
+      const mt = raw.match(rx);
+      if (mt && mt[1]) {
+        const onlyTxt = unquote(mt[1]).slice(0, 300);
+        if (onlyTxt) {
+          const prevColor = next.match(/body\s*\{[^}]*\bcolor\s*:\s*([^;!}\n]+)/i)?.[1]?.trim();
+          const prevBg = next.match(/body\s*\{[^}]*\bbackground(?:-color)?\s*:\s*([^;!}\n]+)/i)?.[1]?.trim();
+          const reqCol = findColorToken(raw, norm);
+          const colorVal = reqCol ? reqCol.hex : prevColor || '';
+          const styleLines = [];
+          if (colorVal || prevBg) {
+            styleLines.push(`body { ${colorVal ? `color: ${colorVal} !important; ` : ''}${prevBg ? `background: ${prevBg} !important;` : ''} }`.trim());
+          }
+          const styleTag = styleLines.length ? `  <style>\n${styleLines.join('\n')}\n  </style>\n` : '';
+          next = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <meta name="viewport" content="width=device-width, initial-scale=1.0" />\n  <title>${escapeHtml(onlyTxt)}</title>\n${styleTag}</head>\n<body>\n${escapeHtml(onlyTxt)}\n</body>\n</html>`;
+          const msg = `Todo o conteúdo foi substituído para deixar apenas o texto: "${onlyTxt}".`;
+          pushStep('Substituição para texto único', msg);
+          changes.push(msg);
+          return next;
+        }
+      }
+    }
+  }
+
   // --- D) TROCAR TÍTULO (<title> e <h1>) ---
   const titleMatch = raw.match(/(?:muda|mudar|mude|troca|trocar|altera|alterar|define|coloca)\s+(?:o\s+)?(?:titulo|title|h1|cabecalho)\s+(?:para|por|como)\s+(.+)$/i);
   if (titleMatch && language === 'html') {
@@ -695,9 +773,20 @@ function applySingleInstruction(code, instruction, language, steps, changes) {
       css = `a { color: ${color.hex} !important; }`;
       desc = `Cor dos links alterada para ${color.label} (${color.hex})`;
     } else {
-      next = next.replace(/(--primary\s*:\s*)([^;}\n]+)/i, `$1${color.hex}`);
-      css = `:root { --primary: ${color.hex}; --accent: ${color.hex}; }\nbutton, .btn { background-color: ${color.hex} !important; color: #fff !important; }\nh1, h2, a { color: ${color.hex} !important; }`;
-      desc = `Cor principal/destaque alterada para ${color.label} (${color.hex})`;
+      // Se for uma página simples só de texto (sem botões/canvas/cards/sections),
+      // "cor preto" / "cor azul" refere-se diretamente à cor do TEXTO visível!
+      const isPlainTextDoc =
+        language === 'html' &&
+        !/<(?:button|canvas|section|article|header|nav|form|input|img|svg)\b/i.test(next) &&
+        !/--primary\s*:/i.test(next);
+      if (isPlainTextDoc) {
+        css = `html, body, p, span, li, label, h1, h2, h3 { color: ${color.hex} !important; }`;
+        desc = `Cor do texto alterada para ${color.label} (${color.hex})`;
+      } else {
+        next = next.replace(/(--primary\s*:\s*)([^;}\n]+)/i, `$1${color.hex}`);
+        css = `:root { --primary: ${color.hex}; --accent: ${color.hex}; }\nbutton, .btn { background-color: ${color.hex} !important; color: #fff !important; }\nh1, h2, a { color: ${color.hex} !important; }`;
+        desc = `Cor principal/destaque alterada para ${color.label} (${color.hex})`;
+      }
     }
 
     next = injectCss(next, `/* Forja Edit: ${desc} */\n${css}`, language);
@@ -749,6 +838,16 @@ function applySingleInstruction(code, instruction, language, steps, changes) {
     next = injectCss(next, `body { text-align: center; }\ncanvas, main, .container { margin-left: auto !important; margin-right: auto !important; display: block; }`, language);
     const msg = 'Layout centralizado horizontalmente.';
     pushStep('Alinhamento ajustado', msg); changes.push(msg); return next;
+  }
+
+  // --- I0) SISTEMAS COMPLETOS DE JOGO (Game Over, Menu Inicial, Explosões/Shake, Recorde, Super Bomba, Timer) ---
+  const gs = patchGameSystem(next, raw, 'index.html');
+  if (gs.changed) {
+    next = gs.code;
+    const msg = gs.changes.join(' ');
+    pushStep('Sistema de jogo injetado', msg);
+    changes.push(msg);
+    return next;
   }
 
   // --- I) INJEÇÃO DE MECÂNICAS & RECURSOS JS ---
@@ -980,11 +1079,41 @@ export function processDevIaRequest(input = {}) {
 
   const norm = normPt(prompt);
   const steps = [];
+  const dbContext = input.dbContext || null;
 
-  // 1) Sempre verifica pedido de SCRIPT / BOOKMARKLET / UTILITÁRIO RARO ("1% do mundo")
-  if (requestedAction === 'script' || requestedAction === 'bookmarklet' || requestedAction === 'auto') {
+  // 0) Diagnóstico direto de erro / sintoma sem código colado (Superbase §17)
+  if (!code.trim() && prompt) {
+    const quickPlan = analyzeUserRequest(prompt, '', dbContext);
+    if (quickPlan.matchedErrors.length > 0) {
+      const diagLines = quickPlan.matchedErrors
+        .map((e) => `### ${e.sig}\n- **Causa provável:** ${e.cause}\n- **Como corrigir:** ${e.fix}`)
+        .join('\n\n');
+      return {
+        ok: true,
+        engine: 'forja-dev-ia-offline-v3-superbase',
+        action: 'chat',
+        reply: `Analisei o erro pela **Superbase de Depuração (§17)**:\n\n${diagLines}\n\nSe quiser, envie ou cole seu arquivo HTML/JS/CSS que eu aplico a correção diretamente!`,
+        summary: `Diagnóstico: ${quickPlan.matchedErrors.map((e) => e.sig).join(', ')}`,
+        filename,
+        language: 'text',
+        steps: [
+          { step: 1, title: 'Reconhecimento de assinatura de erro', detail: `Encontrada(s) ${quickPlan.matchedErrors.length} causa(s) na Superbase.`, status: 'done' },
+          { step: 2, title: 'Estratégia segura de reparo', detail: 'Foco na causa raiz preservando o restante do projeto.', status: 'done' },
+        ],
+        code: '',
+        analysis: null,
+        diff: { added: 0, removed: 0, changed: false, rows: [] },
+        changes: [],
+        suggestions: ['Enviar meu arquivo para revisar e corrigir', 'Como evitar autoplay bloqueado?', 'O que é z-index?'],
+        elapsedMs: Math.max(1, Date.now() - t0),
+      };
+    }
+  }
+
+  // 1) Sempre verifica pedido de SCRIPT / BOOKMARKLET / UTILITÁRIO RARO ("1% do mundo") quando não há código aberto ou quando solicitado explicitamente
+  if (requestedAction === 'script' || requestedAction === 'bookmarklet' || (requestedAction === 'auto' && !code.trim())) {
     const scriptMatch = matchScriptOrBookmarklet(prompt);
-    if (scriptMatch && (!code || requestedAction !== 'patch')) {
+    if (scriptMatch) {
       steps.push(
         { step: 1, title: 'Interpretação do pedido', detail: `Detectado pedido de ${scriptMatch.isCustom ? 'script personalizado' : 'utilitário/bookmarklet'}: "${scriptMatch.title}".`, status: 'done' },
         { step: 2, title: 'Consulta à biblioteca de scripts raros', detail: `Categoria "${scriptMatch.category}" · ${SCRIPT_TEMPLATES.length}+ templates locais disponíveis.`, status: 'done' },
@@ -1035,6 +1164,66 @@ export function processDevIaRequest(input = {}) {
       diff: { added: 0, removed: 0, changed: false, rows: [] },
       changes: [],
       suggestions: ['O que é Popover API?', 'O que é field-sizing no CSS?', 'Diferença entre AVIF e WebP'],
+      elapsedMs: Math.max(1, Date.now() - t0),
+    };
+  }
+
+  // 1c) Pedido direto de CRIAR JOGO (inclusive ideias livres / Metal Slug / "nada a ver") sem código enviado
+  if (!code.trim() && /\b(jogo|game|joguinho|metal\s*slug|soldadinho)\b/.test(norm) && /\b(faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar|quero|bota|estilo|de|do|da)\b/.test(norm)) {
+    const built = buildUniversalGame(prompt, 'single');
+    return {
+      ok: true,
+      engine: 'forja-dev-ia-offline-v2',
+      action: 'patch',
+      reply: `Pronto! Criei o jogo **"${built.plan.customTitle}"** (\`${built.plan.blueprintId}\`) com Menu Inicial, Tela de Game Over, Recorde salvo, Pausa (P), Boss, partículas, som Web Audio e sprites SVG combinatórios!`,
+      summary: `Jogo "${built.plan.customTitle}" gerado (${built.plan.blueprintId}).`,
+      filename: 'jogo.html',
+      language: 'html',
+      steps: (built.plan.thinkingSteps || []).map((s) => ({ ...s, status: 'done' })),
+      code: built.files.singleHtml,
+      analysis: inspectCode(built.files.singleHtml, 'jogo.html'),
+      diff: { added: built.files.singleHtml.split('\n').length, removed: 0, changed: true, rows: [] },
+      changes: built.plan.includedModules,
+      suggestions: ['Coloca vida ilimitada', 'Adiciona super bomba', 'Adiciona explosões e screen shake'],
+      elapsedMs: Math.max(1, Date.now() - t0),
+    };
+  }
+
+  // 1d) Pedido direto de SVG / SPRITE / ÍCONE HD sem código aberto ("me manda um svg de dragão", "gera sprite de tanque")
+  if (
+    !code.trim() &&
+    /\b(svg|sprite|icone|personagem|soldadinho|boneco)\b/.test(norm) &&
+    /\b(me\s+manda|manda|gera|cria|faz|quero|mostra|desenha|envia|da|pega|busca|acha)\b/.test(norm) &&
+    !/\b(jogo|game|joguinho|site|pagina|app)\b/.test(norm)
+  ) {
+    const resMatch = norm.match(/\b(64|128|256|512|1024)\s*(?:px)?\b/);
+    const resolution = resMatch ? Number(resMatch[1]) : 256;
+    const sprite = findSpriteForPrompt(prompt, 'commando', { resolution, hdOutline: true, hdShading: true });
+    const safeFile = `${sprite.archetype}.svg`;
+    steps.push(
+      { step: 1, title: 'Busca na Fábrica Combinatória HD', detail: `Arquétipo selecionado: "${sprite.name}" (${SVG_ARCHETYPES.length} tipos base · ${SVG_TOTAL_COMBINATIONS.toLocaleString('pt-BR')} combinações).`, status: 'done' },
+      { step: 2, title: 'Renderização SVG HD com contorno e sombreado', detail: `Resolução ${resolution}×${resolution}px · crispEdges + auto-contorno feMorphology + gradiente userSpaceOnUse.`, status: 'done' }
+    );
+    return {
+      ok: true,
+      engine: 'forja-dev-ia-offline-v2',
+      action: 'script',
+      reply: `Pronto! Gerei o sprite SVG HD **"${sprite.name}"** (${resolution}×${resolution}px, com contorno automático e sombreado) em \`${safeFile}\`.\n\nVocê pode copiar o código SVG, usar a versão **Base64** direto no HTML ou pedir *"adiciona um svg de ${sprite.archetype} no jogo"* com um jogo aberto!`,
+      summary: `Sprite SVG HD "${sprite.name}" (${resolution}px).`,
+      filename: safeFile,
+      language: 'svg',
+      category: sprite.category,
+      steps,
+      code: sprite.svg,
+      analysis: inspectCode(sprite.svg, safeFile),
+      diff: { added: 1, removed: 0, changed: true, rows: [] },
+      changes: [`Sprite HD ${sprite.name} (${resolution}px) gerado`, 'Pronto em SVG puro e Data URI Base64'],
+      suggestions: [
+        'Me manda um svg de tanque metal slug 512px',
+        'Me manda um svg de dragão 256px',
+        'Me manda um svg de espada épica',
+        'Faz um jogo estilo metal slug no deserto',
+      ],
       elapsedMs: Math.max(1, Date.now() - t0),
     };
   }
@@ -1136,8 +1325,143 @@ export function processDevIaRequest(input = {}) {
       };
     }
 
-    // Edição passo a passo (suporta instruções compostas!)
-    const parts = splitCompoundInstructions(prompt);
+    // 2a) Planejador Composicional Superbase (roda ANTES de dividir vírgulas para não quebrar
+    //     frases criativas/condicionais como "Quando eu morrer no jogo, coloque um homem falando que sou ruim.")
+    const compPlan = analyzeUserRequest(prompt, code, dbContext);
+    const priorityCompActions = new Set([
+      'show_character_dialogue',
+      'rain_particles',
+      'atmosphere_style',
+      'physical_button',
+      'enemy_chase_behavior',
+      'enemy_pattern_learner',
+      'progressive_difficulty',
+      'danger_music',
+      'shop_inventory',
+      'mission_secret',
+      'tired_character_state',
+      'reputation_system',
+      'open_door_state',
+      'auto_debug',
+    ]);
+    const isExplicitCraftFx =
+      /\b(texto\s+neon|neon\s+brilhante|brilho\s+neon|neve|nevando|flocos|estrelas?\s+no\s+fundo|ceu\s+estrelado|bolhas?|particulas?|texto\s+gradiente|arco-?iris|css\s+bonit|glassmorphism|neumorphism|brutalista|vaporwave|synthwave)\b/i.test(
+        normPt(prompt)
+      ) && !/\b(quando\s+|ao\s+(?:morrer|perder|vencer|pegar|coletar)|chuva|assustador|terror)\b/i.test(normPt(prompt));
+    const shouldRunCompositionalFirst =
+      !isExplicitCraftFx &&
+      (compPlan.actions.some((a) => priorityCompActions.has(a)) ||
+        (compPlan.primaryTrigger === 'collect_item' && compPlan.actions.includes('add_score')));
+
+    if (shouldRunCompositionalFirst) {
+      const compRes = synthesizeComposedPatch(code, compPlan, filename);
+      if (compRes.changed) {
+        const diff = computeLineDiff(code, compRes.code);
+        const analysisAfter = inspectCode(compRes.code, filename);
+        const allSteps = [...steps, ...compRes.steps];
+        if (compPlan.preserveConstraints.length) {
+          allSteps.push({
+            step: allSteps.length + 1,
+            title: 'Preservação e segurança',
+            detail: `${compPlan.preserveConstraints[0]} Falas renderizadas com textContent (sem XSS).`,
+            status: 'done',
+          });
+        }
+        allSteps.push({
+          step: allSteps.length + 1,
+          title: 'Validação pós-edição e Diff',
+          detail: `+${diff.added} / -${diff.removed} linha(s) · Nota ${analysisBefore.score} → ${analysisAfter.score}/100.`,
+          status: 'done',
+        });
+        const assumptionBlock = compPlan.assumptions.length
+          ? `\n\n**Suposições & Base usada:**\n${compPlan.assumptions.map((a) => `- ${a}`).join('\n')}`
+          : '';
+        return {
+          ok: true,
+          engine: 'forja-dev-ia-offline-v3-superbase',
+          action: 'patch',
+          reply: `Entendi seu pedido de forma composicional (**${compPlan.intent}** · gatilho: \`${compPlan.primaryTrigger}\` · alvo: \`${compPlan.target}\`) e apliquei em **\`${filename}\`** (**+${diff.added} / -${diff.removed}** linhas):\n${compRes.changes.map((c) => `- ${c}`).join('\n')}${assumptionBlock}`,
+          summary: `${compRes.changes.length} recurso(s) composto(s) aplicado(s) em ${filename}.`,
+          filename,
+          language: analysisAfter.language,
+          steps: allSteps,
+          code: compRes.code,
+          analysis: analysisAfter,
+          diff,
+          changes: compRes.changes,
+          suggestions: [
+            'Deixa o jogo mais assustador',
+            'Adiciona chuva que começa aleatoriamente',
+            'Faça o botão reagir como se fosse físico',
+            'Adiciona uma loja sem apagar meu inventário',
+          ],
+          elapsedMs: Math.max(1, Date.now() - t0),
+        };
+      }
+    }
+
+    // Edição passo a passo (suporta instruções compostas, mas NÃO quebra "remova todo texto e deixa X" no "e"!)
+    const isAtomicTextOnly =
+      /^(?:remova|remove|apaga|apague|tira|tire|limpa|limpe|deleta|delete)\s+(?:todo\s+(?:o\s+)?texto|tudo(?:\s+o\s+texto)?)\s+(?:e\s+)?(?:deixa|deixe|coloca|coloque|bota|bote|escreve|escreva|poe|põe|muda\s+para|fica(?:\s+com)?)\s+/i.test(
+        prompt.trim()
+      ) ||
+      /^(?:deixa|deixe|coloca|coloque|bota|bote|muda|mude|poe|põe|fica(?:\s+com)?)\s+(?:s[oó]|apenas|somente)\s+(?:escrito|escrevendo|com\s+o\s+texto|com\s+a\s+frase|o\s+texto|a\s+frase|["“'‘`])/i.test(
+        prompt.trim()
+      );
+    const parts = isAtomicTextOnly ? [prompt.trim()] : splitCompoundInstructions(prompt);
+
+    // 2b) Motor Completo de CSS, Design, Tipografia, Layout, Animações, Efeitos e Componentes UI
+    //     Roda de forma atômica ANTES da divisão por vírgulas para aplicar vários pedidos de estilo juntos
+    //     (ex.: "coloca css bonito, aumenta o texto, centraliza tudo com fundo gradiente roxo e azul").
+    const isExplicitCodePatch =
+      /\b(muda\s+o\s+texto\s+["'“]|troca\s+["'“]|muda\s+a\s+variavel|remove\s+a\s+linha|vidas?\s+(?:ilimitad|infinit)|imortal|god\s*mode|game\s*over|gamer\s*over|corrige\s+(?:todos|os\s+avisos)|^(?:css|js|javascript|html)\s*:)\b/i.test(
+        normPt(prompt)
+      ) || /\.(mp3|wav|ogg|m4a|aac|flac|webm)\b/i.test(prompt);
+
+    if (!isAtomicTextOnly && !isExplicitCodePatch && (analysisBefore.language === 'html' || analysisBefore.language === 'css')) {
+      const craftRes = applyWebCraft(code, prompt, analysisBefore.language);
+      if (craftRes.changed) {
+        const craftDiff = computeLineDiff(code, craftRes.code);
+        const analysisAfterCraft = inspectCode(craftRes.code, filename);
+        const craftSteps = [
+          ...steps,
+          {
+            step: steps.length + 1,
+            title: 'Estilização, tipografia e componentes UI',
+            detail: `${craftRes.changes.length} melhoria(s) visual(is) aplicada(s) de forma idempotente (com fallback offline e prefers-reduced-motion).`,
+            status: 'done',
+          },
+          {
+            step: steps.length + 2,
+            title: 'Validação pós-edição e Diff',
+            detail: `Alteração concluída: +${craftDiff.added} / -${craftDiff.removed} linha(s) · Nota ${analysisBefore.score} → ${analysisAfterCraft.score}/100.`,
+            status: 'done',
+          },
+        ];
+        return {
+          ok: true,
+          engine: 'forja-dev-ia-offline-v4-craft',
+          action: 'patch',
+          reply: `Pronto! Apliquei as melhorias visuais em **\`${filename}\`** (**+${craftDiff.added} / -${craftDiff.removed}** linhas):\n${craftRes.changes.map((c) => `- ${c}`).join('\n')}\n\nPode combinar vários ajustes na mesma frase ou testar outro estilo (ex.: *"glassmorphism"*, *"brutalista"*, *"luxo"*, *"efeito neon"*, *"neve"* ou *"adiciona navbar"*).`,
+          summary: `${craftRes.changes.length} melhoria(s) de CSS/UI aplicada(s) em ${filename}.`,
+          filename,
+          language: analysisAfterCraft.language,
+          steps: craftSteps,
+          code: craftRes.code,
+          analysis: analysisAfterCraft,
+          diff: craftDiff,
+          changes: craftRes.changes,
+          suggestions: [
+            'Aumenta o texto e centraliza tudo',
+            'Aplica estilo glassmorphism',
+            'Adiciona animação flutuante e estrelas',
+            'Adiciona navbar e rodapé',
+          ],
+          elapsedMs: Math.max(1, Date.now() - t0),
+        };
+      }
+    }
+
     steps.push({
       step: 2,
       title: 'Plano de modificação passo a passo',
@@ -1153,7 +1477,30 @@ export function processDevIaRequest(input = {}) {
       updated = applySingleInstruction(updated, part, analysisBefore.language, steps, changes);
     }
 
-    const diff = computeLineDiff(code, updated);
+    let diff = computeLineDiff(code, updated);
+    if (!diff.changed && !isAtomicTextOnly && (analysisBefore.language === 'html' || analysisBefore.language === 'css')) {
+      const craftFallback = applyWebCraft(code, prompt, analysisBefore.language);
+      if (craftFallback.changed) {
+        updated = craftFallback.code;
+        changes.push(...craftFallback.changes);
+        steps.push({
+          step: steps.length + 1,
+          title: 'Motor visual CSS/UI (fallback)',
+          detail: `${craftFallback.changes.length} ajuste(s) aplicado(s).`,
+          status: 'done',
+        });
+        diff = computeLineDiff(code, updated);
+      }
+    }
+    if (!diff.changed && compPlan.isActionable) {
+      const compFallback = synthesizeComposedPatch(code, compPlan, filename);
+      if (compFallback.changed) {
+        updated = compFallback.code;
+        changes.push(...compFallback.changes);
+        steps.push(...compFallback.steps);
+        diff = computeLineDiff(code, updated);
+      }
+    }
     const analysisAfter = inspectCode(updated, filename);
 
     if (diff.changed) {

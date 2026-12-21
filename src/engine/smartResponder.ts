@@ -240,18 +240,40 @@ export function buildIntelligentFallback(
     };
   }
 
-  // Se existe um SITE/APP aberto — responde focado em editar/expandir aquele projeto!
+  // Se existe um SITE/APP aberto — responde de forma natural, sem repetir o mesmo menu robótico!
   if (activePlan) {
+    const isNoChange = /\b(nao\s+precisa\s+mudar|deixa\s+como\s+esta|deixa\s+assim|esta\s+otimo|ta\s+otimo|ta\s+bom\s+assim|nada\s+nao)\b/.test(norm);
+    if (isNoChange) {
+      return {
+        reply: `${namePrefix}beleza, não alterei nada em **"${activePlan.customTitle}"** — mantive exatamente como está. Se quiser mudar alguma coisa depois, é só falar!`,
+        quickReplies: ['Deixa só escrito "Olá!"', 'Muda a cor do texto para preto', 'Fundo preto', 'Desfaz'],
+        thinkingSteps: [
+          { step: 1, title: 'Confirmação sem alteração', detail: `Usuário pediu para manter "${activePlan.customTitle}" intacto. ${elapsed} ms.` },
+        ],
+      };
+    }
+
+    const isFrustrated = /\b(meu\s+deus|aff+|caramba|putz|burra?|nao\s+entendeu|nao\s+e\s+isso|errado|nossa|que\s+saco|pelo\s+amor)\b/.test(norm);
+    if (isFrustrated) {
+      return {
+        reply: `${namePrefix}desculpa por não ter pego de primeira! Me diga de forma bem direta o texto ou estilo que você quer em **"${activePlan.customTitle}"** — por exemplo: *"deixa só escrito \"Olá!\""* ou *"cor do texto preto"* — que eu altero exatamente isso agora.`,
+        quickReplies: ['Deixa só escrito "hello world!"', 'Cor do texto preto', 'Centraliza o texto', 'Desfaz'],
+        thinkingSteps: [
+          { step: 1, title: 'Recuperação de conversa', detail: `Frustração/correção detectada; pedindo instrução objetiva sem repetir menu anterior. ${elapsed} ms.` },
+        ],
+      };
+    }
+
     const reply = pickFreshReply(
       [
-        `${namePrefix}sobre **"${activePlan.customTitle}"**: posso **deixar somente o texto**, **mudar a cor do texto ou do fundo**, **adicionar um botão em qualquer canto**, **trocar textos/título** ou **inserir uma nova seção**. O que exatamente você quer mudar?`,
-        `${namePrefix}continuo com **"${activePlan.customTitle}"** aberto aqui. Me fala o ajuste direto (ex.: *"deixa só o texto vermelho"*, *"adiciona botão no canto inferior direito"*, *"troca o título"* ou *"muda o fundo para preto"*) que eu já aplico!`,
+        `${namePrefix}não tive certeza de qual mudança você quer em **"${activePlan.customTitle}"**. Você quer trocar o **texto escrito**, mudar a **cor**, **centralizar** ou **adicionar um elemento**?`,
+        `${namePrefix}em **"${activePlan.customTitle}"**, pode mandar direto — por exemplo: *"deixa só escrito \"Olá!\""*, *"cor do texto azul"* ou *"fundo preto"* — que eu já aplico no código.`,
       ],
       recentReplies
     );
     return {
       reply,
-      quickReplies: ['Deixa somente o texto', 'Muda a cor do texto para vermelho', 'Adiciona botão no canto inferior direito', 'Muda o tema para escuro'],
+      quickReplies: ['Deixa só escrito "hello world!"', 'Muda a cor do texto para vermelho', 'Centraliza o texto', 'Fundo preto'],
       thinkingSteps: [
         { step: 1, title: 'Análise contextual (projeto ativo)', detail: `Projeto ativo: "${activePlan.customTitle}". ${elapsed} ms.` },
       ],

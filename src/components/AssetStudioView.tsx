@@ -1,6 +1,17 @@
-import { useMemo, useState } from 'react';
-import { Check, Copy, Eraser, Save } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Check, Copy, Eraser, ImagePlus, Save, Shuffle } from 'lucide-react';
 import type { SvgAssetRecord } from '../types';
+import {
+  SVG_ARCHETYPES,
+  SVG_BADGES,
+  SVG_FX,
+  SVG_PALETTES,
+  SVG_POSES,
+  SVG_TOTAL_COMBINATIONS,
+  SVG_WEAPONS,
+  generateSvgVariant,
+  searchSvgCatalog,
+} from '../../api/_devIaCore.js';
 
 interface AssetStudioViewProps {
   assets: SvgAssetRecord[];
@@ -48,6 +59,132 @@ export function AssetStudioView({ assets, onSaveAsset }: AssetStudioViewProps) {
   const [savedMsg, setSavedMsg] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [filterCat, setFilterCat] = useState('Todos');
+  const [genArch, setGenArch] = useState('commando');
+  const [genPal, setGenPal] = useState('metalslug');
+  const [genWeapon, setGenWeapon] = useState('rifle');
+  const [genPose, setGenPose] = useState('shoot');
+  const [genBadge, setGenBadge] = useState('card_grid');
+  const [genFx, setGenFx] = useState('muzzle');
+  const [genFlip, setGenFlip] = useState(false);
+  const [genRes, setGenRes] = useState(256);
+  const [genOutline, setGenOutline] = useState(true);
+  const [genShading, setGenShading] = useState(true);
+  const [genQuery, setGenQuery] = useState('');
+  const [convRes, setConvRes] = useState(32);
+  const [convSvg, setConvSvg] = useState<{ name: string; svg: string; dataUri: string; grid: number } | null>(null);
+  const imgImportRef = useRef<HTMLInputElement>(null);
+
+  const handleImportImageToSvg = async (file: File) => {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('Falha ao carregar imagem.'));
+        im.src = url;
+      });
+      const size = convRes;
+      const canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      ctx.clearRect(0, 0, size, size);
+      const scale = Math.min(size / img.naturalWidth, size / img.naturalHeight);
+      const dw = Math.max(1, Math.round(img.naturalWidth * scale));
+      const dh = Math.max(1, Math.round(img.naturalHeight * scale));
+      const ox = Math.floor((size - dw) / 2);
+      const oy = Math.floor((size - dh) / 2);
+      ctx.drawImage(img, ox, oy, dw, dh);
+      const data = ctx.getImageData(0, 0, size, size).data;
+      const toHex = (v: number) => v.toString(16).padStart(2, '0');
+      const rects: string[] = [];
+      for (let y = 0; y < size; y++) {
+        let x = 0;
+        while (x < size) {
+          const i = (y * size + x) * 4;
+          const a = data[i + 3];
+          if (a < 32) { x++; continue; }
+          const hex = `#${toHex(data[i])}${toHex(data[i + 1])}${toHex(data[i + 2])}`;
+          let run = 1;
+          while (x + run < size) {
+            const j = (y * size + x + run) * 4;
+            if (data[j + 3] < 32) break;
+            const h2 = `#${toHex(data[j])}${toHex(data[j + 1])}${toHex(data[j + 2])}`;
+            if (h2 !== hex) break;
+            run++;
+          }
+          rects.push(`<rect x="${x}" y="${y}" width="${run}" height="1" fill="${hex}"${a < 240 ? ` fill-opacity="${(a / 255).toFixed(2)}"` : ''}/>`);
+          x += run;
+        }
+      }
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" width="${genRes}" height="${genRes}" shape-rendering="crispEdges">${rects.join('')}</svg>`;
+      const dataUri = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+      setConvSvg({ name: file.name.replace(/\.[^.]+$/, ''), svg, dataUri, grid: size });
+      setSavedMsg(`"${file.name}" convertido para SVG Pixel HD (${size}×${size} grade)!`);
+      setTimeout(() => setSavedMsg(''), 3500);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+
+  const generatedSprite = useMemo(
+    () =>
+      generateSvgVariant({
+        archetype: genArch,
+        palette: genPal,
+        weapon: genWeapon,
+        pose: genPose,
+        badge: genBadge,
+        fx: genFx,
+        flip: genFlip,
+        resolution: genRes,
+        hdOutline: genOutline,
+        hdShading: genShading,
+      }),
+    [genArch, genPal, genWeapon, genPose, genBadge, genFx, genFlip, genRes, genOutline, genShading]
+  );
+
+  const downloadGeneratedPng = () => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = genRes;
+      canvas.height = genRes;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(img, 0, 0, genRes, genRes);
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `${generatedSprite.archetype}_${genRes}px.png`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(url);
+      });
+    };
+    img.src = generatedSprite.dataUri;
+  };
+
+  const catalogSamples = useMemo(
+    () => searchSvgCatalog(genQuery, 'Todos', 18),
+    [genQuery]
+  );
+
+  const randomizeVariant = () => {
+    setGenArch(SVG_ARCHETYPES[Math.floor(Math.random() * SVG_ARCHETYPES.length)].id);
+    setGenPal(SVG_PALETTES[Math.floor(Math.random() * SVG_PALETTES.length)].id);
+    setGenWeapon(SVG_WEAPONS[Math.floor(Math.random() * SVG_WEAPONS.length)].id);
+    setGenPose(SVG_POSES[Math.floor(Math.random() * SVG_POSES.length)].id);
+    setGenBadge(SVG_BADGES[Math.floor(Math.random() * SVG_BADGES.length)].id);
+    setGenFx(SVG_FX[Math.floor(Math.random() * SVG_FX.length)].id);
+    setGenFlip(Math.random() < 0.35);
+  };
 
   const { svgMarkup, dataUri } = useMemo(() => {
     const rects: string[] = [];
@@ -125,6 +262,257 @@ export function AssetStudioView({ assets, onSaveAsset }: AssetStudioViewProps) {
 
   return (
     <div className="mx-auto max-w-[1280px] space-y-8 p-6">
+      <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 className="text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
+              Fábrica Combinatória de SVG (Metal Slug, Soldados, Veículos &amp; Itens)
+            </h2>
+            <p className="mt-1 text-sm text-slate-500 dark:text-slate-400 tabular-nums">
+              {SVG_ARCHETYPES.length} arquétipos base × {SVG_PALETTES.length} paletas × {SVG_WEAPONS.length} armas × {SVG_POSES.length} poses × {SVG_BADGES.length} fundos × {SVG_FX.length} efeitos ={' '}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {SVG_TOTAL_COMBINATIONS.toLocaleString('pt-BR')} combinações únicas
+              </strong>{' '}
+              em SVG/Base64 puro.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={imgImportRef}
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,.gif,.avif"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleImportImageToSvg(f);
+                e.target.value = '';
+              }}
+            />
+            <select
+              aria-label="Grade PNG para SVG"
+              value={convRes}
+              onChange={(e) => setConvRes(Number(e.target.value))}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            >
+              <option value={24}>Grade 24×24</option>
+              <option value={32}>Grade 32×32</option>
+              <option value={48}>Grade 48×48</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => imgImportRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-sky-300 bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-200"
+            >
+              <ImagePlus className="h-3.5 w-3.5" />
+              <span>Converter PNG → SVG HD</span>
+            </button>
+            <button
+              type="button"
+              onClick={randomizeVariant}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-700 dark:bg-emerald-500 dark:text-slate-950 dark:hover:bg-emerald-400"
+            >
+              <Shuffle className="h-3.5 w-3.5" />
+              <span>Sortear variante</span>
+            </button>
+          </div>
+        </div>
+        {convSvg && (
+          <div className="mb-5 flex flex-wrap items-center gap-4 rounded-xl border border-sky-200 bg-sky-50/70 p-4 dark:border-sky-900/60 dark:bg-sky-950/30">
+            <img src={convSvg.dataUri} alt={convSvg.name} className="h-24 w-24 rounded-lg border border-sky-200 bg-white p-1 object-contain [image-rendering:pixelated] dark:border-sky-800 dark:bg-slate-900" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Convertido: {convSvg.name}.svg ({convSvg.grid}×{convSvg.grid} → {genRes}px HD)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" onClick={() => copyText(convSvg.svg, 'conv-svg')} className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white dark:bg-slate-100 dark:text-slate-900">
+                  {copiedId === 'conv-svg' ? 'Copiado!' : 'Copiar SVG'}
+                </button>
+                <button type="button" onClick={() => copyText(convSvg.dataUri, 'conv-b64')} className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100">
+                  {copiedId === 'conv-b64' ? 'Copiado!' : 'Copiar Base64'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onSaveAsset({
+                      asset_key: `img_${convSvg.name.toLowerCase().replace(/[^a-z0-9]/g, '_').slice(0, 28)}`,
+                      display_name: `${convSvg.name} (Pixel SVG)`,
+                      category: 'Importado',
+                      keywords: `${convSvg.name.toLowerCase()} svg pixel importado`,
+                      width: genRes,
+                      height: genRes,
+                      svg_markup: convSvg.svg,
+                      data_uri_base64: convSvg.dataUri,
+                      description: `Sprite pixel-art ${convSvg.grid}×${convSvg.grid} convertido de imagem.`,
+                    });
+                    setSavedMsg(`"${convSvg.name}" salvo no banco .db!`);
+                    setTimeout(() => setSavedMsg(''), 3000);
+                  }}
+                  className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+                >
+                  Salvar no .db
+                </button>
+                <button type="button" onClick={() => setConvSvg(null)} className="rounded-lg px-2 py-1.5 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400">
+                  Fechar
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="grid gap-6 lg:grid-cols-[240px_1fr]">
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-800 dark:bg-slate-950">
+            <div className="flex h-40 w-40 items-center justify-center rounded-xl border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900">
+              <img
+                src={generatedSprite.dataUri}
+                alt={generatedSprite.name}
+                className="h-full w-full object-contain [image-rendering:pixelated]"
+              />
+            </div>
+            <p className="text-center text-xs font-semibold text-slate-900 dark:text-slate-100">
+              {generatedSprite.name}
+            </p>
+            <div className="flex w-full gap-1.5">
+              <button
+                type="button"
+                onClick={() => copyText(generatedSprite.dataUri, 'gen-b64')}
+                className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                {copiedId === 'gen-b64' ? 'Copiado!' : 'Base64'}
+              </button>
+              <button
+                type="button"
+                onClick={() => copyText(generatedSprite.svg, 'gen-svg')}
+                className="flex-1 rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+              >
+                {copiedId === 'gen-svg' ? 'Copiado!' : 'SVG'}
+              </button>
+              <button
+                type="button"
+                onClick={downloadGeneratedPng}
+                className="flex-1 rounded-lg border border-sky-200 bg-sky-50 px-2 py-1.5 text-[11px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300"
+              >
+                PNG HD
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                await onSaveAsset({
+                  asset_key: generatedSprite.id.slice(0, 48),
+                  display_name: generatedSprite.name,
+                  category: generatedSprite.category,
+                  keywords: `${generatedSprite.name.toLowerCase()} svg pixel metal slug hd`,
+                  width: genRes,
+                  height: genRes,
+                  svg_markup: generatedSprite.svg,
+                  data_uri_base64: generatedSprite.dataUri,
+                  description: `Sprite HD (${genRes}px) gerado na Fábrica Combinatória SVG do Forja.`,
+                });
+                setSavedMsg(`"${generatedSprite.name}" (${genRes}px) salvo no banco .db!`);
+                setTimeout(() => setSavedMsg(''), 3000);
+              }}
+              className="w-full rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
+            >
+              Salvar variante no .db
+            </button>
+          </div>
+
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <label className="text-xs text-slate-600 dark:text-slate-400">
+                Personagem / Asset
+                <select value={genArch} onChange={(e) => setGenArch(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                  {SVG_ARCHETYPES.map((a) => <option key={a.id} value={a.id}>{a.name} ({a.category})</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-slate-600 dark:text-slate-400">
+                Paleta / Facção
+                <select value={genPal} onChange={(e) => setGenPal(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                  {SVG_PALETTES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-slate-600 dark:text-slate-400">
+                Arma / Acessório
+                <select value={genWeapon} onChange={(e) => setGenWeapon(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                  {SVG_WEAPONS.map((w) => <option key={w.id} value={w.id}>{w.name}</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-slate-600 dark:text-slate-400">
+                Pose / Frame
+                <select value={genPose} onChange={(e) => setGenPose(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                  {SVG_POSES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-slate-600 dark:text-slate-400">
+                Fundo / Badge
+                <select value={genBadge} onChange={(e) => setGenBadge(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                  {SVG_BADGES.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
+              </label>
+              <label className="text-xs text-slate-600 dark:text-slate-400">
+                Efeito Especial
+                <select value={genFx} onChange={(e) => setGenFx(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100">
+                  {SVG_FX.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                </select>
+              </label>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                <input type="checkbox" checked={genFlip} onChange={(e) => setGenFlip(e.target.checked)} />
+                Espelhar
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                <input type="checkbox" checked={genOutline} onChange={(e) => setGenOutline(e.target.checked)} />
+                Contorno HD
+              </label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                <input type="checkbox" checked={genShading} onChange={(e) => setGenShading(e.target.checked)} />
+                Sombreado HD
+              </label>
+              <select
+                aria-label="Resolução de saída"
+                value={genRes}
+                onChange={(e) => setGenRes(Number(e.target.value))}
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              >
+                <option value={80}>80 px</option>
+                <option value={128}>128 px</option>
+                <option value={256}>256 px (HD)</option>
+                <option value={512}>512 px (Full HD)</option>
+                <option value={1024}>1024 px (Ultra)</option>
+              </select>
+              <input
+                value={genQuery}
+                onChange={(e) => setGenQuery(e.target.value)}
+                placeholder="Buscar entre 99 tipos (dragão, espada, gato, tanque, submarino, café, pizza)..."
+                className="min-w-[200px] flex-1 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+              {catalogSamples.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => {
+                    setGenArch(s.archetype);
+                    setGenPal(s.palette);
+                    setGenWeapon(s.weapon);
+                    setGenBadge(s.badge);
+                  }}
+                  title={s.name}
+                  className="flex flex-col items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 p-2 text-center hover:border-emerald-400 dark:border-slate-800 dark:bg-slate-950"
+                >
+                  <img src={s.dataUri} alt={s.name} className="h-12 w-12 object-contain [image-rendering:pixelated]" />
+                  <span className="line-clamp-1 text-[10px] font-medium text-slate-600 dark:text-slate-400">
+                    {s.name.split(' · ')[0]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
       <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
         <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
           <div>

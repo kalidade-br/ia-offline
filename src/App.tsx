@@ -7,7 +7,7 @@ import { CodePreviewPane } from './components/CodePreviewPane';
 import { AssetStudioView } from './components/AssetStudioView';
 import { DatabaseView } from './components/DatabaseView';
 import { ApiTesterModal } from './components/ApiTesterModal';
-import { processDevIaRequest, inspectCode } from '../api/_devIaCore.js';
+import { injectBase64Image, processDevIaRequest, inspectCode } from '../api/_devIaCore.js';
 import { wrapUploadedFileAsArtifact } from './engine/scriptArtifactHelper';
 import { forjaDb } from './engine/sqliteStore';
 import { synthesizeApplication } from './engine/synthesizer';
@@ -360,6 +360,71 @@ export default function App() {
     setIsThinking(true);
     const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
     try {
+      // Fluxo especial: IMAGEM ENVIADA (.png, .jpg, .webp, .gif, .avif ou .svg com destino escolhido) -> Base64 ou injeção direta no jogo!
+      if (attachment && (attachment.isImage || (attachment.language === 'svg' && attachment.dataUri && attachment.targetHint))) {
+        const dataUri = attachment.dataUri || attachment.content;
+        const wantsBase64Only =
+          !activeFiles ||
+          !activePlan ||
+          attachment.targetHint === 'base64' ||
+          /\b(so\s+base64|transforma\w*\s+em\s+base64|converte\w*\s+para\s+base64|gera\s+base64|me\s+manda\s+o\s+base64)\b/i.test(prompt);
+
+        if (wantsBase64Only) {
+          const safeName = attachment.name.replace(/</g, '&lt;').replace(/"/g, '');
+          const snippet = `<!-- Imagem ${safeName} embutida em Base64 -->\n<img src="${dataUri}" alt="${safeName}" style="max-width:100%;image-rendering:pixelated;" />`;
+          const base64Html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeName} · Base64</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;padding:20px}.card{background:#1e293b;border:1px solid #334155;border-radius:18px;padding:22px;max-width:560px;width:100%;text-align:center}.pic{max-width:260px;max-height:260px;margin:12px auto;display:block;border-radius:12px;background:#0f172a;padding:8px;image-rendering:pixelated}textarea{width:100%;height:96px;background:#020617;color:#93c5fd;border:1px solid #334155;border-radius:10px;padding:8px;font:11px ui-monospace,monospace;box-sizing:border-box}button{margin:8px 4px 0;padding:9px 14px;border:none;border-radius:10px;font-weight:700;cursor:pointer;background:#10b981;color:#022c22}</style></head><body><div class="card"><h2 style="margin:0 0 6px;font-size:17px">${safeName} → Base64</h2><img class="pic" src="${dataUri}" alt="" /><textarea id="u" readonly></textarea><div><button type="button" id="cp">Copiar Data URI Base64</button><button type="button" id="ch" style="background:#38bdf8;color:#082f49">Copiar tag &lt;img&gt;</button></div></div><script>const u=${JSON.stringify(dataUri)},h=${JSON.stringify(snippet)};document.getElementById('u').value=u;document.getElementById('cp').onclick=()=>navigator.clipboard?.writeText(u);document.getElementById('ch').onclick=()=>navigator.clipboard?.writeText(h);</script></body></html>`;
+          const wrapped = wrapUploadedFileAsArtifact({
+            filename: `${attachment.name.replace(/\.[^.]+$/, '')}-base64.html`,
+            content: base64Html,
+            language: 'html',
+            review: inspectCode(base64Html, 'base64.html'),
+            mode: 'single',
+            steps: [
+              { step: 1, title: 'Conversão para Base64', detail: `"${attachment.name}" convertida para Data URI (${(dataUri.length / 1024).toFixed(1)} KB).`, status: 'done' },
+            ],
+            elapsedMs: 12,
+            prompt,
+          });
+          appendMessages(attachment.name, 'single', [
+            { id: uid, role: 'user', text: prompt, timestamp: Date.now(), attachment: { name: attachment.name, size: attachment.size, language: 'image' } },
+            { id: bid, role: 'assistant', kind: 'edit', text: `Converti **\`${attachment.name}\`** em **Base64** (${(dataUri.length / 1024).toFixed(1)} KB)! Você já pode copiar a Data URI ou a tag \`<img>\` pronta no painel ao lado.\n\nPara colocar essa imagem dentro de um jogo, crie ou abra o jogo e envie ela dizendo *"coloque o fundo do jogo com essa imagem"* ou *"usa como player"*.`, timestamp: Date.now(), plan: wrapped.plan, files: wrapped.files },
+          ]);
+          setActiveMessageId(bid);
+          setActivePlan(wrapped.plan);
+          setActiveFiles(wrapped.files);
+          setPreferredTab('preview');
+          setArtifactOpen(true);
+          return;
+        }
+
+        const injected = injectBase64Image(
+          activeFiles.singleHtml || activeFiles.indexHtml,
+          prompt,
+          dataUri,
+          attachment.name,
+          attachment.targetHint || ''
+        );
+        const nextFiles: GeneratedFiles = {
+          ...activeFiles,
+          singleHtml: injected.code,
+          indexHtml: activePlan.mode === 'single' ? injected.code : activeFiles.indexHtml,
+        };
+        const imgSteps = [
+          { step: 1, title: 'Conversão de imagem para Base64', detail: `"${attachment.name}" embutida 100% offline (${(dataUri.length / 1024).toFixed(1)} KB).`, status: 'done' as const },
+          { step: 2, title: `Aplicação no destino (${injected.target})`, detail: injected.changes.join(' '), status: 'done' as const },
+        ];
+        appendMessages(attachment.name, activePlan.mode, [
+          { id: uid, role: 'user', text: prompt, timestamp: Date.now(), attachment: { name: attachment.name, size: attachment.size, language: 'image' } },
+          { id: bid, role: 'assistant', kind: 'edit', text: injected.changes.map((c) => `✅ ${c}`).join('\n'), timestamp: Date.now(), thinkingSteps: imgSteps, plan: { ...activePlan, thinkingSteps: imgSteps }, files: nextFiles },
+        ]);
+        setActiveMessageId(bid);
+        setActivePlan({ ...activePlan, thinkingSteps: imgSteps });
+        setActiveFiles(nextFiles);
+        setPreferredTab('preview');
+        setArtifactOpen(true);
+        return;
+      }
+
       // Fluxo especial: ARQUIVO ESTÁTICO ENVIADO (.html, .css, .js, .json, .svg)
       if (attachment) {
         const stepsList = [
@@ -496,10 +561,18 @@ export default function App() {
         .slice(-10)
         .map((m) => m.text);
 
+      const wantsSingle = /\b(unico\s+arquivo|arquivo\s+unico|um\s+(?:so|unico)\s+(?:arquivo|html|index)|so\s+(?:um\s+)?(?:arquivo|index\.?html|html)|em\s+1\s+arquivo|tudo\s+em\s+um|single\s*file|html\s+unico)\b/i.test(
+        prompt.normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      );
+      const effectiveMode = wantsSingle ? 'single' : mode;
+      if (wantsSingle && mode !== 'single') {
+        setMode('single');
+      }
+
       const outcome = routeUserMessage(
         forjaDb,
         prompt,
-        mode,
+        effectiveMode,
         activeFiles,
         activePlan,
         canUndo,

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
-import { Download, Play, RotateCcw, Upload } from 'lucide-react';
+import { CheckCircle2, Clock, Download, Play, RotateCcw, Upload } from 'lucide-react';
 import type { BlueprintSummary, DatabaseStats, HtmlRuleRecord } from '../types';
+import { CAPABILITIES_MATRIX, SVG_TOTAL_COMBINATIONS } from '../../api/_devIaCore.js';
 
 interface DatabaseViewProps {
   stats: DatabaseStats;
@@ -34,6 +35,13 @@ const SAMPLE_SQL = [
   'SELECT command_key, category, example_pt FROM edit_commands;',
   'SELECT category, term, description FROM pt_knowledge LIMIT 25;',
   'SELECT trigger_prefix, full_phrase, category, frequency FROM autocomplete_phrases ORDER BY frequency DESC LIMIT 20;',
+  'SELECT concept_id, category, name, priority FROM superbase_concepts ORDER BY category, priority DESC;',
+  'SELECT phrase, canonical_concept, slot_type, weight FROM superbase_synonyms ORDER BY slot_type, weight DESC;',
+  'SELECT combo_id, title, trigger_id, composition_pattern FROM superbase_combinations;',
+  'SELECT prompt_pt, intent_id, trigger_key, target_scope FROM superbase_examples;',
+  'SELECT signature, category, root_cause, fix_strategy FROM superbase_error_fixes;',
+  'SELECT adjective, description, audio_hint FROM superbase_style_mappings;',
+  'SELECT src_concept, relation_type, dst_concept, note FROM superbase_relations;',
 ];
 
 export function DatabaseView({
@@ -68,6 +76,12 @@ export function DatabaseView({
   } | null>(null);
 
   const [dbFeedback, setDbFeedback] = useState('');
+  const [capFilter, setCapFilter] = useState<'all' | 'done' | 'planned'>('all');
+  const capDone = CAPABILITIES_MATRIX.filter((c) => c.status === 'done').length;
+  const capPlanned = CAPABILITIES_MATRIX.filter((c) => c.status === 'planned').length;
+  const visibleCaps = CAPABILITIES_MATRIX.filter((c) =>
+    capFilter === 'all' ? true : c.status === capFilter
+  );
 
   const handleTrainWord = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -136,6 +150,11 @@ export function DatabaseView({
     { label: 'Parâmetros da Rede Neural', value: stats.nnTotalParams ? stats.nnTotalParams.toLocaleString('pt-BR') : '—' },
     { label: 'Acurácia (treino / validação)', value: `${stats.nnAccuracy}% / ${stats.nnValAccuracy || stats.nnAccuracy}%` },
     { label: 'Páginas HTML pré-compiladas', value: (stats.variantsCount + stats.domainVariantsCount).toLocaleString('pt-BR') },
+    { label: 'Superbase: conceitos / relações', value: `${stats.superbaseConceptsCount ?? 0} / ${stats.superbaseRelationsCount ?? 0}` },
+    { label: 'Superbase: sinônimos / exemplos', value: `${stats.superbaseSynonymsCount ?? 0} / ${stats.superbaseExamplesCount ?? 0}` },
+    { label: 'Superbase: composições / erros', value: `${stats.superbaseCombosCount ?? 0} / ${stats.superbaseErrorsCount ?? 0}` },
+    { label: 'Grafo de conexões (.db)', value: (stats.wordConnectionsCount ?? 0).toLocaleString('pt-BR') },
+    { label: 'Variantes SVG combinatórias', value: SVG_TOTAL_COMBINATIONS.toLocaleString('pt-BR') },
   ];
 
   return (
@@ -200,6 +219,61 @@ export function DatabaseView({
               <p className="mt-1 text-xl font-bold text-slate-900 tabular-nums dark:text-slate-100">
                 {it.value}
               </p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Matriz de Capacidades: o que já faz × o que ainda não faz */}
+      <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 dark:border-slate-800">
+          <div>
+            <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+              Lista de Capacidades &amp; Limitações Honestamente Mapeadas
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+              {capDone} recursos prontos · {capPlanned} itens no roadmap (ainda não faz 100% offline)
+            </p>
+          </div>
+          <div className="flex gap-1 rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+            {([
+              ['all', `Todos (${CAPABILITIES_MATRIX.length})`],
+              ['done', `Prontos (${capDone})`],
+              ['planned', `Ainda não faz (${capPlanned})`],
+            ] as const).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setCapFilter(id)}
+                className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  capFilter === id
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="mt-4 grid gap-2 sm:grid-cols-2">
+          {visibleCaps.map((cap) => (
+            <div
+              key={cap.id}
+              className="flex items-start gap-2.5 rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-950/60"
+            >
+              {cap.status === 'done' ? (
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+              ) : (
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+              )}
+              <div className="min-w-0">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">{cap.title}</p>
+                <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  {cap.category}
+                  {cap.prompt ? ` · ex.: "${cap.prompt}"` : ''}
+                </p>
+              </div>
             </div>
           ))}
         </div>

@@ -76,7 +76,8 @@ const STARTER_PROMPTS = [
   },
 ];
 
-const ACCEPTED_EXT = /\.(html?|css|js|mjs|cjs|ts|tsx|jsx|json|svg|txt)$/i;
+const ACCEPTED_EXT = /\.(html?|css|js|mjs|cjs|ts|tsx|jsx|json|svg|txt|png|jpe?g|webp|gif|avif)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|webp|gif|avif)$/i;
 
 function detectFileLang(name: string): string {
   const ext = (name.split('.').pop() || '').toLowerCase();
@@ -134,22 +135,67 @@ export function ChatPanel({
 
   const readFileAttachment = async (file: File) => {
     setFileError(null);
+    const isRasterImage = IMAGE_EXT.test(file.name) || (file.type.startsWith('image/') && !file.type.includes('svg'));
+    if (isRasterImage) {
+      if (file.size > 6_000_000) {
+        setFileError(`"${file.name}" tem ${formatFileSize(file.size)}. Imagens até 6 MB podem ser embutidas em Base64.`);
+        return;
+      }
+      const dataUri = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Falha ao ler imagem.'));
+        reader.readAsDataURL(file);
+      });
+      setAttachment({
+        name: file.name,
+        content: dataUri,
+        size: file.size,
+        language: 'image',
+        isImage: true,
+        dataUri,
+        targetHint: 'fundo',
+      });
+      inputRef.current?.focus();
+      return;
+    }
     if (file.size > 10_000_000) {
       setFileError(`"${file.name}" tem ${formatFileSize(file.size)}. O limite local é 10 MB.`);
       return;
     }
     if (!ACCEPTED_EXT.test(file.name) && file.size > 2_000_000) {
-      setFileError(`Formato não suportado para arquivo grande (${file.name}). Envie .html, .css, .js, .json, .svg ou .txt.`);
+      setFileError(`Formato não suportado para arquivo grande (${file.name}). Envie .html, .css, .js, .json, .svg, .txt ou imagem.`);
       return;
     }
     const content = await file.text();
+    const isSvg = /\.svg$/i.test(file.name);
+    const svgDataUri = isSvg
+      ? `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(content)))}`
+      : undefined;
     setAttachment({
       name: file.name,
       content,
       size: file.size,
       language: detectFileLang(file.name),
+      isImage: false,
+      dataUri: svgDataUri,
     });
     inputRef.current?.focus();
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of Array.from(items)) {
+      if (item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) {
+          e.preventDefault();
+          void readFileAttachment(file);
+          return;
+        }
+      }
+    }
   };
 
   const isEmpty = messages.length === 0;
@@ -256,22 +302,59 @@ export function ChatPanel({
           </div>
         )}
         {attachment && (
-          <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
-            <div className="flex min-w-0 items-center gap-2">
-              <FileCode2 className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate font-semibold">{attachment.name}</span>
-              <span className="shrink-0 opacity-70 tabular-nums">
-                {attachment.language.toUpperCase()} · {formatFileSize(attachment.size)}
-              </span>
+          <div className="mb-2 space-y-1.5 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-200">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                {attachment.dataUri ? (
+                  <img
+                    src={attachment.dataUri}
+                    alt={attachment.name}
+                    className="h-9 w-9 shrink-0 rounded-lg border border-emerald-300/70 bg-white object-contain p-0.5 [image-rendering:pixelated] dark:border-emerald-800 dark:bg-slate-900"
+                  />
+                ) : (
+                  <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate font-semibold">{attachment.name}</div>
+                  <div className="text-[11px] opacity-75 tabular-nums">
+                    {attachment.isImage ? 'BASE64 PRONTO' : attachment.language.toUpperCase()} · {formatFileSize(attachment.size)}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAttachment(null)}
+                className="rounded p-0.5 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/60"
+                aria-label="Remover arquivo anexado"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setAttachment(null)}
-              className="rounded p-0.5 hover:bg-emerald-200/60 dark:hover:bg-emerald-900/60"
-              aria-label="Remover arquivo anexado"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            {(attachment.isImage || attachment.language === 'svg') && (
+              <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                {[
+                  ['fundo', 'Fundo'],
+                  ['personagem', 'Player'],
+                  ['inimigo', 'Inimigo'],
+                  ['logo', 'Logo/Ícone'],
+                  ['banner', 'Banner'],
+                  ['base64', 'Só Base64'],
+                ].map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setAttachment({ ...attachment, targetHint: val })}
+                    className={`rounded-md px-2 py-0.5 text-[10px] font-semibold transition-colors ${
+                      attachment.targetHint === val
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-white/80 text-emerald-800 hover:bg-white dark:bg-emerald-900/40 dark:text-emerald-200'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
         <textarea
@@ -282,13 +365,16 @@ export function ChatPanel({
             setInput(e.target.value);
             setSelectedIdx(0);
           }}
+          onPaste={handlePaste}
           onFocus={() => setFocused(true)}
           onBlur={() => setTimeout(() => setFocused(false), 120)}
           onKeyDown={handleKeyDown}
           placeholder={
             attachment
-              ? `O que modificar em ${attachment.name}? (ex.: "vida ilimitada", "revisa esse código" ou "muda o fundo para preto")`
-              : 'Envie um arquivo, peça um script/bookmarklet ou edite o código aberto…'
+              ? attachment.isImage
+                ? `Onde colocar ${attachment.name}? (ex.: "coloque o fundo do jogo com essa imagem", "usa como player" ou "só base64")`
+                : `O que modificar em ${attachment.name}? (ex.: "vida ilimitada", "revisa esse código" ou "muda o fundo para preto")`
+              : 'Envie arquivo ou imagem (Ctrl+V), peça "faz em único arquivo index.html" ou edite o código…'
           }
           className="max-h-40 w-full resize-none bg-transparent text-[15px] leading-relaxed text-slate-900 outline-none placeholder:text-slate-400 dark:text-neutral-100 dark:placeholder:text-neutral-400"
         />
@@ -297,7 +383,7 @@ export function ChatPanel({
             <input
               ref={fileRef}
               type="file"
-              accept=".html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.json,.svg,.txt"
+              accept=".html,.htm,.css,.js,.mjs,.cjs,.ts,.tsx,.jsx,.json,.svg,.txt,.png,.jpg,.jpeg,.webp,.gif,.avif"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -309,10 +395,10 @@ export function ChatPanel({
               type="button"
               onClick={() => fileRef.current?.click()}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
-              title="Enviar arquivo estático até 10 MB (.html, .css, .js, .json, .svg)"
+              title="Enviar código (.html, .css, .js, .json, .svg) ou imagem (.png, .jpg, .webp) para converter em Base64"
             >
               <Paperclip className="h-3.5 w-3.5" />
-              <span>Enviar arquivo</span>
+              <span>Enviar arquivo / img</span>
             </button>
             <div
               className="hidden sm:flex items-center gap-0.5 rounded-lg bg-slate-100 p-0.5 dark:bg-neutral-800"

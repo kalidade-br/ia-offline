@@ -1,6 +1,7 @@
 import type { GeneratedFiles, GenerationPlan, ThinkingStep } from '../types';
 import { normalizePt } from './sqliteStore';
 import { tryCompileCustomBehaviorOrSystem } from './behaviorCompiler';
+import { patchGameSystem } from '../../api/_devIaCore.js';
 
 export interface LivePatchResult {
   reply: string;
@@ -1561,6 +1562,31 @@ ${bodyMarkup}
   return null;
 }
 
+function extractCustomOnlyText(raw: string): string | null {
+  const s = String(raw || '').trim();
+  // Ex.: 'deixa só escrito "hello word!"', 'remova todo texto e deixa hello word', 'apaga tudo e escreve X', 'troca todo o texto por X', 'só escreve X'
+  const patterns = [
+    /^(?:remova|remove|apaga|apague|tira|tire|limpa|limpe|deleta|delete)\s+(?:todo\s+(?:o\s+)?texto|tudo(?:\s+o\s+texto)?)\s+(?:e\s+)?(?:deixa|deixe|coloca|coloque|bota|bote|escreve|escreva|poe|põe|muda\s+para|fica(?:\s+com)?)\s+(?:s[oó]\s+|apenas\s+|somente\s+)?(?:escrito\s+|a\s+frase\s+|o\s+texto\s+)?(.+)$/i,
+    /^(?:deixa|deixe|coloca|coloque|bota|bote|muda|mude|poe|põe|fica(?:\s+com)?)\s+(?:s[oó]|apenas|somente)\s+(?:escrito|escrevendo|com\s+o\s+texto|com\s+a\s+frase|o\s+texto|a\s+frase)\s*[:\-]?\s*(.+)$/i,
+    /^(?:troca|troque|substitui|substitua|muda|mude|altera|altere)\s+(?:todo\s+(?:o\s+)?texto|tudo(?:\s+que\s+ta\s+escrito)?)\s+(?:por|para|pra)\s+(.+)$/i,
+    /^(?:s[oó]|apenas|somente)\s+(?:escreve|escreva|escrito|o\s+texto|a\s+frase)\s*[:\-]?\s*(.+)$/i,
+    /^(?:deixa|deixe)\s+(?:s[oó]|apenas|somente)\s+["“'‘`]([^"”'’`]+)["”'’`]/i,
+    /^(?:escreve|escreva)\s+(?:s[oó]|apenas|somente)\s+(.+)$/i,
+  ];
+  for (const rx of patterns) {
+    const m = s.match(rx);
+    if (m && m[1]) {
+      let val = m[1].trim();
+      val = val.replace(/^["“'‘`]+|["”'’`]+$/g, '').trim();
+      // Remove cauda de cor/alinhamento se vier colada (ex.: 'e cor vermelha')
+      val = val.replace(/\s+(?:em\s+(?:vermelho|azul|verde|preto|branco|amarelo|roxo|rosa)|na\s+cor\s+\S+|centralizad[oa])$/i, '').trim();
+      val = val.replace(/^["“'‘`]+|["”'’`]+$/g, '').trim();
+      if (val && val.length <= 300) return val;
+    }
+  }
+  return null;
+}
+
 function tryStripOrPlainPatch(
   raw: string,
   norm: string,
@@ -1568,32 +1594,45 @@ function tryStripOrPlainPatch(
   plan: GenerationPlan,
   t0: number
 ): LivePatchResult | null {
+  const customOnlyText = extractCustomOnlyText(raw);
   const wantsOnlyText =
+    Boolean(customOnlyText) ||
     /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|texto\s+puro|puro\s+texto|sem\s+html|como\s+texto|virar\s+texto|transforma\s+em\s+texto|deixa\s+so\s+texto|deixar\s+so\s+texto|deixar\s+somente\s+(?:o\s+)?texto|tira\s+tudo.{0,12}texto)\b/.test(
       norm
     );
   const wantsBareHtml =
+    !customOnlyText &&
     /\b(sem\s+css|sem\s+estilo|sem\s+design|sem\s+nada|html\s+puro|html\s+cru|cru\s+sem|pelado|sem\s+formatacao|sem\s+aparencia|tira\s+o\s+css|tira\s+todo\s+(?:o\s+)?estilo|tira\s+tudo|remove\s+(?:o\s+)?css|remove\s+todo\s+(?:o\s+)?estilo|zero\s+estilo|zero\s+css|sem\s+enfeite\s+nenhum|so\s+html|apenas\s+html|somente\s+html)\b/.test(
       norm
     );
 
-  // Caso 1: Somente texto puro — e se pedir cor/alinhamento/tamanho junto, aplica TUDO de uma vez!
+  // Caso 1: Somente texto puro (ou substituir TODO o texto por um texto exato pedido) — aplica cor/alinhamento se pedido junto!
   if (wantsOnlyText) {
-    const plain = extractPlainTextFromHtml(files.singleHtml);
+    const plain = customOnlyText || extractPlainTextFromHtml(files.singleHtml);
     const esc = escapeHtml(plain);
     const textPartRaw = raw.replace(/\b(?:no\s+)?fundo\s+(?:em\s+|de\s+|para\s+|pra\s+|pro\s+|cor\s+)?[^\s,.!?]+/gi, '');
     const requestedTextCol = findRequestedColor(textPartRaw, normalizePt(textPartRaw));
+    const prevColorMatch = !requestedTextCol
+      ? files.singleHtml.match(/body\s*\{[^}]*\bcolor\s*:\s*(#[0-9a-fA-F]{3,8})/i)
+      : null;
+    const prevBgMatch = !norm.match(/\bfundo\b/)
+      ? files.singleHtml.match(/body\s*\{[^}]*\bbackground(?:-color)?\s*:\s*(#[0-9a-fA-F]{3,8})/i)
+      : null;
     const bgMatch = norm.match(/\b(?:fundo|background)\s+(?:em\s+|de\s+|para\s+|pra\s+|pro\s+|cor\s+)?(vermelh[ao]|azul|verde|amarel[ao]|rox[ao]|violeta|rosa|laranja|ciano|branc[ao]|pret[ao]|cinza|dourad[ao]|neon|escuro|claro)\b/);
     const bgCol = bgMatch ? CANVAS_COLOR_MAP[bgMatch[1]] : null;
     const bgHex = bgCol
       ? (/\bbranc/.test(bgMatch![1]) ? '#ffffff' : /\bpret/.test(bgMatch![1]) ? '#09090b' : bgCol.darkBg)
       : /\bescuro\b/.test(bgMatch?.[1] || '')
         ? '#0f172a'
-        : '#ffffff';
-    const textHex = requestedTextCol ? requestedTextCol.main : (bgMatch && /\b(pret|escuro)/.test(bgMatch[1]) ? '#f8fafc' : '#000000');
+        : prevBgMatch?.[1] || '#ffffff';
+    const textHex = requestedTextCol
+      ? requestedTextCol.main
+      : bgMatch && /\b(pret|escuro)/.test(bgMatch[1])
+        ? '#f8fafc'
+        : prevColorMatch?.[1] || '#000000';
 
     const extraCssLines: string[] = [];
-    if (requestedTextCol || bgMatch) {
+    if (requestedTextCol || bgMatch || prevColorMatch || prevBgMatch) {
       extraCssLines.push(`body { color: ${textHex} !important; background: ${bgHex} !important; }`);
     }
     if (/\b(centraliz|no\s+centro|no\s+meio)\b/.test(norm)) {
@@ -1604,7 +1643,7 @@ function tryStripOrPlainPatch(
     }
     const styleBlock = extraCssLines.length ? `  <style>\n${extraCssLines.join('\n')}\n  </style>\n` : '';
 
-    const singleHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapeHtml(plan.customTitle)}</title>\n${styleBlock}</head>\n<body>\n${esc
+    const singleHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapeHtml(customOnlyText || plan.customTitle)}</title>\n${styleBlock}</head>\n<body>\n${esc
       .split('\n')
       .map((l) => l)
       .join('<br />\n')}\n</body>\n</html>`;
@@ -1615,13 +1654,17 @@ function tryStripOrPlainPatch(
         ? ` com fundo **${bgMatch[1]}**`
         : '';
     const steps = makeSteps(
-      'Conversão para somente texto',
-      `Removidos CSS, fontes, scripts, botões, ícones, bordas e sombras — restaram ${plain.split('\n').length} linha(s) de texto${requestedTextCol ? ` em ${requestedTextCol.label}` : ''}.`,
+      customOnlyText ? 'Texto substituído para texto único' : 'Conversão para somente texto',
+      customOnlyText
+        ? `Conteúdo substituído para manter apenas "${customOnlyText}".`
+        : `Removidos CSS, fontes, scripts, botões, ícones, bordas e sombras — restaram ${plain.split('\n').length} linha(s) de texto${requestedTextCol ? ` em ${requestedTextCol.label}` : ''}.`,
       plan,
       t0
     );
     return {
-      reply: `Pronto! Deixei **"${plan.customTitle}"** com **somente o texto** (${plain.split('\n').length} linha(s))${colorSummary} — sem botões, sem ícones, sem bordas e sem scripts.\n\nSe quiser mudar a cor ou voltar atrás, é só pedir (ex.: *"muda a cor do texto para azul"* ou *"desfaz"*).`,
+      reply: customOnlyText
+        ? `Pronto! Removi o restante e deixei escrito somente **"${customOnlyText}"**${colorSummary}.\n\nSe quiser mudar a cor, centralizar ou voltar atrás, é só pedir (ex.: *"cor do texto preto"* ou *"desfaz"*).`
+        : `Pronto! Deixei **"${plan.customTitle}"** com **somente o texto** (${plain.split('\n').length} linha(s))${colorSummary} — sem botões, sem ícones, sem bordas e sem scripts.\n\nSe quiser mudar a cor ou voltar atrás, é só pedir (ex.: *"muda a cor do texto para azul"* ou *"desfaz"*).`,
       files: { singleHtml, indexHtml, styleCss: extraCssLines.join('\n'), scriptJs: '' },
       plan: {
         ...plan,
@@ -2058,6 +2101,31 @@ export function trySmartLivePatch(
         };
       }
     }
+  }
+
+  // 11) SISTEMAS UNIVERSAIS DE JOGO (Game Over, Menu Inicial, Explosões/Shake, Recorde, Super Bomba, Timer)
+  const gameSys = patchGameSystem(files.singleHtml, raw, plan.filename || 'index.html');
+  if (gameSys.changed) {
+    const nextSingle = gameSys.code;
+    const scriptMatch = nextSingle.match(/<script>([\s\S]*?)<\/script>\s*<\/body>/i);
+    const nextJs = scriptMatch ? scriptMatch[1].trim() : files.scriptJs;
+    const steps = makeSteps('Sistema de jogo adicionado', gameSys.changes.join(' '), plan, t0);
+    return {
+      reply: `Pronto! Atualizei **"${plan.customTitle}"**:\n- ${gameSys.changes.join('\n- ')}\n\nJá está ativo na prévia ao lado!`,
+      files: {
+        ...files,
+        singleHtml: nextSingle,
+        indexHtml: plan.mode === 'single' ? nextSingle : files.indexHtml,
+        scriptJs: nextJs,
+      },
+      plan: {
+        ...plan,
+        includedModules: [...plan.includedModules, ...gameSys.changes.map((c) => c.replace(/\*\*/g, '').slice(0, 42))],
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
+      quickReplies: ['Coloca menu inicial', 'Adiciona explosões e screen shake', 'Adiciona super bomba', 'Desfaz'],
+    };
   }
 
   return null;

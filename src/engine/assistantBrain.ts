@@ -700,7 +700,7 @@ export function routeUserMessage(
   const buildFillerPattern =
     '(?:\\s+(?:ai|ae|aqui|logo|rapido|pra\\s+mim|para\\s+mim|por\\s+favor|pfv|pf|um|uma|o|a|meu|minha|outro|outra|novo|nova|simples|basico|basica|legal|top|bonito|bonita|completo|completa|inteiro|inteira))*';
   const buildTargetPattern =
-    '(?:3d|three\\.?\\s*js|webgl|cena\\s+3d|site|web\\s*site|app|aplicativo|aplicacao|jogo|game|joguinho|pagina|page|landing|calculadora|painel|dashboard|tela|hello|contador|relogio|cronometro|blog|loja|e-?commerce|cardapio|menu|quiz|piano|bateria|portal|sistema|kanban|lista|tarefas|timer|pomodoro|conversor|paleta|desenho|paint|campo|forca|velha|memoria|snake|cobrinha|dino|dinossauro|flappy|pong|breakout|space|2048|jokenpo|tabuada|flashcards|habitos|curriculo|portfolio|bio|login|cadastro|links?|agenda|clinica|pizzaria|hamburgueria|padaria|cafeteria|cafe|academia|oficina|pet|imobiliaria|restaurante|barbearia|salao|escola|curso|receitas|viagens|musica|podcast|dentista|floricultura|artes|eventos|noticias|forum|galeria|catalogo|orcamento|recibo|fatura|planilha|mapa|radar|calendario|notas?|bloco)\\b';
+    '(?:3d|three\\.?\\s*js|webgl|cena\\s+3d|metal\\s*slug|soldadinh?o?s?|run\\s*and\\s*gun|site|web\\s*site|app|aplicativo|aplicacao|jogo|game|joguinho|pagina|page|landing|calculadora|painel|dashboard|tela|hello|contador|relogio|cronometro|blog|loja|e-?commerce|cardapio|menu|quiz|piano|bateria|portal|sistema|kanban|lista|tarefas|timer|pomodoro|conversor|paleta|desenho|paint|campo|forca|velha|memoria|snake|cobrinha|dino|dinossauro|flappy|pong|breakout|space|2048|jokenpo|tabuada|flashcards|habitos|curriculo|portfolio|bio|login|cadastro|links?|agenda|clinica|pizzaria|hamburgueria|padaria|cafeteria|cafe|academia|oficina|pet|imobiliaria|restaurante|barbearia|salao|escola|curso|receitas|viagens|musica|podcast|dentista|floricultura|artes|eventos|noticias|forum|galeria|catalogo|orcamento|recibo|fatura|planilha|mapa|radar|calendario|notas?|bloco)\\b';
 
   const buildFullRx = new RegExp(`^${buildVerbPattern}${buildFillerPattern}\\s+${buildTargetPattern}`);
 
@@ -722,6 +722,69 @@ export function routeUserMessage(
           detail: `Entendi que você quer criar algo ("${trimmed}"), mas faltou dizer o tipo de app, site ou jogo.`,
         },
       ]),
+    });
+  }
+
+  const wantsSingleFile =
+    /\b(unico\s+arquivo|arquivo\s+unico|um\s+(?:so|unico)\s+(?:arquivo|html|index)|so\s+(?:um\s+)?(?:arquivo|index\.?html|html)|em\s+1\s+arquivo|tudo\s+em\s+um(?:\s+so)?(?:\s+arquivo|\s+html)?|junta(?:r|e)?\s+(?:tudo|css|js|arquivos?)|single\s*file|html\s+unico|em\s+unico\s+arquivo|coloca\s+(?:o\s+)?css\s+e\s+(?:o\s+)?js\s+dentro\s+do\s+html)\b/.test(
+      norm
+    );
+
+  // 3-pre. Se há projeto aberto e o usuário pediu "faz em único arquivo index.html" / "junta tudo em um html",
+  // empacota CSS e JS inline imediatamente em um único index.html!
+  if (activeFiles && activePlan && wantsSingleFile && !/\b(site\s+de|jogo\s+de|faz\s+um\s+jogo|cria\s+um\s+jogo)\b/.test(norm)) {
+    const baseHtml = activeFiles.singleHtml || activeFiles.indexHtml || '';
+    const hasInlineStyle = /<style\b[^>]*>[\s\S]*?<\/style>/i.test(baseHtml);
+    const hasInlineScript = /<script\b[^>]*>[\s\S]*?<\/script>/i.test(baseHtml);
+    let bundled = activeFiles.indexHtml || baseHtml;
+    const cleanCss = (activeFiles.styleCss || '').trim();
+    const cleanJs = (activeFiles.scriptJs || '').trim();
+    const isCssCommentOnly = /^\/\*[\s\S]*\*\/$/.test(cleanCss);
+    if (cleanCss && !isCssCommentOnly && !hasInlineStyle) {
+      if (/<link\s+[^>]*rel=["']stylesheet["'][^>]*href=["'](?:\.\/)?style\.css["'][^>]*\/?>/i.test(bundled)) {
+        bundled = bundled.replace(
+          /<link\s+[^>]*rel=["']stylesheet["'][^>]*href=["'](?:\.\/)?style\.css["'][^>]*\/?>/i,
+          `<style>\n${cleanCss}\n</style>`
+        );
+      } else if (/<\/head>/i.test(bundled)) {
+        bundled = bundled.replace(/<\/head>/i, `<style>\n${cleanCss}\n</style>\n</head>`);
+      }
+    }
+    if (cleanJs && !hasInlineScript) {
+      if (/<script\s+[^>]*src=["'](?:\.\/)?script\.js["'][^>]*>\s*<\/script>/i.test(bundled)) {
+        bundled = bundled.replace(
+          /<script\s+[^>]*src=["'](?:\.\/)?script\.js["'][^>]*>\s*<\/script>/i,
+          `<script>\n${cleanJs}\n</script>`
+        );
+      } else if (/<\/body>/i.test(bundled)) {
+        bundled = bundled.replace(/<\/body>/i, `<script>\n${cleanJs}\n</script>\n</body>`);
+      }
+    }
+    if (!bundled || (activeFiles.singleHtml && activeFiles.singleHtml.length >= bundled.length && hasInlineStyle && hasInlineScript)) {
+      bundled = activeFiles.singleHtml || bundled;
+    }
+    const steps: ThinkingStep[] = withNn([
+      { step: 1, title: 'Leitura do projeto aberto', detail: `Analisando "${activePlan.customTitle}" para empacotamento em arquivo único.`, status: 'done' },
+      { step: 2, title: 'Unificação de HTML + CSS + JS', detail: `Tudo consolidado dentro de um único index.html (${(bundled.length / 1024).toFixed(1)} KB).`, status: 'done' },
+    ]);
+    return finalizeOutcome({
+      type: 'edit',
+      reply: `Pronto! Juntei tudo de **"${activePlan.customTitle}"** em um **único arquivo \`index.html\`** (com HTML, CSS e JavaScript embutidos, pronto para abrir offline ou baixar direto).`,
+      files: {
+        ...activeFiles,
+        singleHtml: bundled,
+        indexHtml: bundled,
+      },
+      plan: {
+        ...activePlan,
+        mode: 'single',
+        filename: 'index.html',
+        language: 'html',
+        isScriptArtifact: false,
+        elapsedMs: Math.max(1, Math.round(performance.now() - t0)),
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
     });
   }
 
@@ -812,18 +875,36 @@ export function routeUserMessage(
     // Se o usuário mandou um comando composto (ex.: "coloca vida ilimitada, muda o fundo pra preto e troca X por Y"),
     // prioriza o motor passo a passo para aplicar TODAS as partes de uma vez!
     const isCompound = splitCompoundInstructions(rawTrimmed).length > 1;
+    const isSuperbaseCreative =
+      /\b(quando\s+|ao\s+(?:morrer|perder|vencer|pegar|coletar|clicar|chover)|falando|dizendo|zoando|zuando|homem|mulher|narrador|velho|chuva|chover|tempestade|assustador|terror|futurista|arcade\s*antigo|parecer\s+antigo|floresta|noturn[oa]|engracad[oa]|fisico|reputacao|mentir|desconfiar|loja|inventario|missao\s+secreta|cansad[oa]|stamina|aprender\s+.*padrao|mais\s+dificil|dificuldade\s+progressiva|mais\s+intens[oa]|funcionar\s+no\s+celular|cannot\s+read|is\s+not\s+a\s+function|unexpected\s+token|\bcors\b|autoplay|z-?index|fica\s+preto|travou)\b/i.test(
+        norm
+      );
+    const isTextOnlyEdit =
+      /\b((?:deixa|deixe|coloca|coloque|bota|bote|muda|mude|poe|fica)\s+(?:so|apenas|somente)\s+(?:escrito|escrevendo|o\s+texto|a\s+frase|["“'‘`])|(?:remova|remove|apaga|apague|tira|tire|limpa|limpe)\s+(?:todo\s+(?:o\s+)?texto|tudo)\s+(?:e\s+)?(?:deixa|deixe|coloca|coloque|escreve|escreva)|troca\s+(?:todo\s+(?:o\s+)?texto|tudo)\s+(?:por|para)|(?:so|apenas|somente)\s+(?:escreve|escreva|escrito))\b/i.test(
+        norm
+      );
+    const isWebCraftEdit =
+      /\b(css|bonit[oa]|lindo|top|estiliz\w*|design|moderno|profissional|corporativ[oa]|glass\w*|vidro|fosco|neumorph\w*|neumorfismo|brutal\w*|luxo|luxuos[oa]|chique|sofisticad[oa]|elegante|pastel|kawaii|vaporwave|synthwave|retrowave|gamer|rgb|minimal\w*|clean|aumenta\w*|diminui\w*|maior|menor|gigante|enorme|minuscul[oa]|2x|3x|fonte|tipografia|letra|negrito|bold|italico|sublinhad\w*|riscad\w*|maiuscul\w*|capitaliz\w*|espacamento|sombra|borda|gradiente|degrade|preto\s+e\s+branco|grayscale|sepia|inverte|contraste|blur|desfoc\w*|brilho|saturad\w*|espelh\w*|rotacion\w*|centraliz\w*|meio\s+da\s+tela|alinha\w*|direita|esquerda|justific\w*|padding|margem|anim\w*|fade|bounce|quica\w*|pulse|pulsar|flutu\w*|treme\w*|gira\w*|pisca\w*|neon|arco-?iris|digitando|typewriter|neve|estrelas|bolhas|particulas|navbar|rodape|footer|whatsapp|zap|alterna\w*\s+.*tema|relogio|contador|cronometro|formulario|pesquisa|busca|cards?|cartoes|faq|accordion|abas|tabs|avaliacao|rating|barra\s+de\s+leitura|copiar|spinner|loading|cookies?|tarefas|to-?do|scroll\s+suave|rolagem\s+suave|avatar\s+circular|arredonda\w*\s+imag)\b/i.test(
+        norm
+      );
     const isDirectDevPatch =
       isCompound ||
-      /\b(vidas?\s+(?:ilimitad|infinit)|imortal|god\s*mode|corrige\s+(?:todos|os\s+avisos|o\s+codigo|bugs?)|remove\s+a\s+linha|muda\s+a\s+variavel|loading\s*lazy|otimiza\w*\s+imag|svg\s+para|cor\s+do\s+svg|recolor\w*\s+svg|comentarios?|meta\s+seo|popover|dialog|^(?:css|js|javascript|html)\s*:)\b/i.test(
+      isSuperbaseCreative ||
+      isTextOnlyEdit ||
+      isWebCraftEdit ||
+      /\.(mp3|wav|ogg|m4a|aac|flac|webm)\b/i.test(rawTrimmed) ||
+      /\b(game\s*over|gamer\s*over|fim\s+de\s+jogo|tela\s+de\s+(?:derrota|morte|perdeu|start|titulo)|menu\s+inicial|configura(?:coes|cao|r)|opcoes\s+do\s+jogo|settings|wasd|gamepad|joystick|controle\s+(?:usb|bluetooth|mobile|celular|touch)|dash|turbo|sprint|explos(?:ao|oes)|screen\s*shake|treme\s+a\s+tela|super\s+bomba|recorde|high\s*score|cronometro|timer|vidas?\s+(?:ilimitad|infinit)|imortal|god\s*mode|corrige\s+(?:todos|os\s+avisos|o\s+codigo|bugs?)|remove\s+a\s+linha|muda\s+a\s+variavel|loading\s*lazy|otimiza\w*\s+imag|svg\s+para|cor\s+do\s+svg|recolor\w*\s+svg|(?:adiciona|coloca|bota|insere|poe)\s+(?:um\s+|uma\s+)?(?:svg|sprite|icone|personagem|soldadinho)|comentarios?|meta\s+seo|popover|dialog|^(?:css|js|javascript|html)\s*:)\b/i.test(
         norm
       );
 
     if (isDirectDevPatch) {
+      const dbContext = db.querySuperbaseContext(rawTrimmed);
       const devPatch = processDevIaRequest({
         prompt: rawTrimmed,
         code: activeTargetCode,
         filename: activeFilename,
         action: 'patch',
+        dbContext,
       });
       if (devPatch.ok && devPatch.code && devPatch.diff?.changed) {
         const nextFiles: GeneratedFiles = activePlan.isScriptArtifact
@@ -872,6 +953,7 @@ export function routeUserMessage(
       code: activeTargetCode,
       filename: activeFilename,
       action: 'patch',
+      dbContext: db.querySuperbaseContext(rawTrimmed),
     });
     if (fallbackPatch.ok && fallbackPatch.code && fallbackPatch.diff?.changed) {
       const nextFiles: GeneratedFiles = activePlan.isScriptArtifact
@@ -938,7 +1020,7 @@ export function routeUserMessage(
     /\b(outro|outra|novo|nova|diferente|comeca(?:r)?\s+do\s+zero|zero|troca\s+(?:de\s+)?(?:jogo|site|app)|em\s+vez\s+disso)\b/.test(
       norm
     ) ||
-    /\b(?:faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar)\s+(?:um|uma|o|a)?\s*(?:jogo\s+(?:do|da|de|3d)|cena\s+3d|three\.?\s*js|site\s+(?:de|para|sobre)|hello\s*world|calculadora|painel\s+financeiro|tela\s+de\s+login|dino|snake|cobrinha|flappy|pong|breakout|campo\s+minado|2048|velha|forca|memoria|pomodoro|kanban|relogio|contador|cardapio|pizzaria|hamburgueria|barbearia|academia|cafeteria|pet\s*shop)\b/.test(
+    /\b(?:faz|faca|fazer|cria|crie|criar|gera|gerar|monta|montar)\s+(?:um|uma|o|a)?\s*(?:jogo\s+(?:do|da|de|3d|estilo|tipo)|metal\s*slug|soldadinho|cena\s+3d|three\.?\s*js|site\s+(?:de|para|sobre)|hello\s*world|calculadora|painel\s+financeiro|tela\s+de\s+login|dino|snake|cobrinha|flappy|pong|breakout|campo\s+minado|2048|velha|forca|memoria|pomodoro|kanban|relogio|contador|cardapio|pizzaria|hamburgueria|barbearia|academia|cafeteria|pet\s*shop)\b/.test(
       norm
     );
 
@@ -1260,13 +1342,13 @@ function tryApplyLiveEdit(
       thinkingSteps: steps,
     };
   }
-  if (/\b(junta|juntar|junte|unir|une|arquivo\s+unico|unico\s+arquivo|tudo\s+em\s+um)\b/.test(norm)) {
-    const nextPlan: GenerationPlan = { ...plan, mode: 'single', elapsedMs: Math.max(1, Math.round(performance.now() - t0)) };
+  if (/\b(junta|juntar|junte|unir|une|arquivo\s+unico|unico\s+arquivo|tudo\s+em\s+um|em\s+unico\s+arquivo|so\s+um\s+html|um\s+so\s+arquivo|single\s*file)\b/.test(norm)) {
+    const nextPlan: GenerationPlan = { ...plan, mode: 'single', filename: 'index.html', language: 'html', isScriptArtifact: false, elapsedMs: Math.max(1, Math.round(performance.now() - t0)) };
     const steps = mkSteps('Conversão de formato', 'Consolidado em arquivo único index.html.');
     return {
       type: 'edit',
       reply: `Juntei tudo de "${plan.customTitle}" em um único arquivo index.html pronto para baixar e abrir offline.`,
-      files,
+      files: { ...files, indexHtml: files.singleHtml || files.indexHtml },
       plan: { ...nextPlan, thinkingSteps: steps },
       thinkingSteps: steps,
     };

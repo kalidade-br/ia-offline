@@ -226,6 +226,30 @@ export const WEB_STANDARDS = [
     summary: 'Canvas 2D renderiza jogos e gráficos rápidos por pixel; WebGL usa GPU para 3D (Three.js); Web Audio gera efeitos sonoros procedurais sem precisar de arquivos MP3.',
     example: `const ctx = canvas.getContext('2d'); requestAnimationFrame(loop);`,
   },
+  {
+    key: 'audio-autoplay',
+    category: 'HTML5 Audio',
+    title: 'Autoplay, Loop e Unlock de Áudio MP3/Web Audio em Jogos',
+    keywords: ['autoplay', 'musica de fundo', 'tocar mp3', 'audio loop', 'desbloquear audio', 'visibilitychange audio'],
+    summary: 'Navegadores bloqueiam áudio automático até o 1º clique/tecla. Sempre capture .play().catch(()=>{}), desbloqueie no 1º gesto do usuário, use loop e preload="auto", pause em document.hidden (visibilitychange) e ofereça botão mudo/volume.',
+    example: `const bgm=document.getElementById('bgm');addEventListener('pointerdown',()=>bgm.play().catch(()=>{}),{once:true});document.addEventListener('visibilitychange',()=>document.hidden?bgm.pause():bgm.play().catch(()=>{}));`,
+  },
+  {
+    key: 'svg-hd-pixel-outline',
+    category: 'SVG HD',
+    title: 'SVG HD: Pixel-Art Nítido, Auto-Contorno e Gradientes',
+    keywords: ['crispedges', 'femorphology', 'auto outline svg', 'gradiente svg', 'svg hd', 'pixel art svg'],
+    summary: 'Para pixel-art nítido em qualquer resolução use viewBox inteiro e shape-rendering="crispEdges". Para contorno automático nítido use <feMorphology operator="dilate" radius="1">. Em gradientes use gradientUnits="userSpaceOnUse" para manter a direção da luz travada na grade.',
+    example: `<svg viewBox="0 0 80 80" shape-rendering="crispEdges"><defs><filter id="ol"><feMorphology in="SourceAlpha" operator="dilate" radius="1" result="e"/><feFlood flood-color="#09090b"/><feComposite in2="e" operator="in"/><feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs></svg>`,
+  },
+  {
+    key: 'pointer-gamepad-a11y',
+    category: 'Controles & Acessibilidade',
+    title: 'Pointer Events, Gamepad API e Acessibilidade em Jogos HTML5',
+    keywords: ['pointer events', 'gamepad api', 'dpad mobile', 'touch-action', 'acessibilidade jogo', 'controles celular'],
+    summary: 'Use Pointer Events com pointerId e touch-action: none para suportar mouse/touch/multitoque em D-pads (alvos mínimos de 44×44px). Faça polling de navigator.getGamepads() no loop para controles Bluetooth/USB e ofereça opções para reduzir tremor de tela (screen shake).',
+    example: `const gp=navigator.getGamepads?.()[0];if(gp&&gp.axes[0]<-0.5)moverEsquerda();`,
+  },
 ];
 
 export const HTML_TAG_MEANINGS = {
@@ -318,7 +342,7 @@ export const JS_API_DETECTORS = [
 export function lookupWebStandard(prompt) {
   const q = norm(prompt);
   const looksLikeQuestion =
-    /\b(o\s+que\s+e|pra\s+que\s+serve|para\s+que\s+serve|como\s+funciona|diferenca\s+entre|explica|significa|quando\s+usar|me\s+fala\s+sobre|oq\s+e)\b/.test(q);
+    /\b(o\s+que\s+e|pra\s+que\s+serve|para\s+que\s+serve|como\s+funciona|como\s+usar|como\s+fazer|como\s+colocar|diferenca\s+entre|explica|significa|quando\s+usar|me\s+fala\s+sobre|oq\s+e)\b/.test(q);
   if (!looksLikeQuestion) return null;
 
   let best = null;

@@ -19,6 +19,7 @@ import {
   parsePortugueseSentence,
 } from './ptWordParser';
 import { buildThreeJsGame, detectThreeGamePreset } from './threeGameBuilder';
+import { buildUniversalGame } from '../../api/_devIaCore.js';
 
 interface LexiconRow {
   word: string;
@@ -779,6 +780,17 @@ export function synthesizeApplication(
     chosenBpId = 'landing_page';
     topScore = landingScore;
     decisionReason = 'Pedido genérico de página de apresentação sem tema específico — usada estrutura Landing Page.';
+  } else if (
+    /\b(jogo|game|joguinho|metal\s*slug|soldadinh?o?s?|run\s*and\s*gun|sobrevivencia|zumbi|zombie|horda|plataforma|corrida|fps|shooter|luta|rpg|batalha|boss|chefao)\b/.test(
+      normPrompt
+    ) &&
+    !/\b(site|pagina|portal|blog|loja|cardapio)\b/.test(normPrompt)
+  ) {
+    const universal = buildUniversalGame(prompt, effectiveMode);
+    return {
+      plan: universal.plan as unknown as GenerationPlan,
+      files: universal.files,
+    };
   } else {
     strategy = 'custom_domain';
     const topic = extractRequestedTopic(prompt);

@@ -27,6 +27,19 @@ import { RARE_PT_DICTIONARY } from './db_data/rare_pt_dictionary.mjs';
 import { trainNeuralClassifier } from './db_data/neural_trainer.mjs';
 import { PT_WORD_SEMANTICS, PT_FEATURE_MODULES } from './db_data/pt_word_semantics_data.mjs';
 import { PT_COLLOQUIAL_MAP, PT_INTENT_SYNONYMS } from './db_data/pt_deep_lexicon.mjs';
+import {
+  SUPERBASE_INTENTS,
+  SUPERBASE_CONCEPTS,
+  SUPERBASE_SYNONYMS,
+  SUPERBASE_EVENTS,
+  SUPERBASE_APIS,
+  SUPERBASE_RELATIONS,
+  SUPERBASE_STRATEGIES,
+  SUPERBASE_ERROR_FIXES,
+  SUPERBASE_COMBINATIONS,
+  SUPERBASE_STYLE_MAPPINGS,
+  SUPERBASE_EXAMPLES,
+} from './db_data/superbase_knowledge.mjs';
 
 function inferPtMorphology(word, norm) {
   // Analisa a forma da palavra em português (radical/lema, classe gramatical, traço morfológico)
@@ -994,8 +1007,225 @@ async function main() {
   }
   insWc.free();
 
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 25M+ 3D Conversacional')");
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v9-threejs-chat-25m')");
+  // =========================================================================
+  // SUPERBASE DE CAPACIDADES IA WEB (seções 0–24 estruturadas, sem apagar nada!)
+  // =========================================================================
+  db.run(`
+    CREATE TABLE IF NOT EXISTS superbase_intents (
+      intent_id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      verbs TEXT NOT NULL,
+      description TEXT NOT NULL,
+      protocol_steps TEXT NOT NULL,
+      default_target TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS superbase_concepts (
+      concept_id TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      subcategory TEXT NOT NULL,
+      name TEXT NOT NULL,
+      description TEXT NOT NULL,
+      keywords TEXT NOT NULL,
+      priority INTEGER DEFAULT 5
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_conc_cat ON superbase_concepts(category);
+
+    CREATE TABLE IF NOT EXISTS superbase_synonyms (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      phrase TEXT NOT NULL,
+      normalized TEXT NOT NULL,
+      canonical_concept TEXT NOT NULL,
+      slot_type TEXT NOT NULL,
+      weight INTEGER DEFAULT 8,
+      UNIQUE(normalized, canonical_concept)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_syn_norm ON superbase_synonyms(normalized);
+
+    CREATE TABLE IF NOT EXISTS superbase_events (
+      event_id TEXT PRIMARY KEY,
+      domain TEXT NOT NULL,
+      label_pt TEXT NOT NULL,
+      triggers_pt TEXT NOT NULL,
+      js_hooks_json TEXT NOT NULL,
+      guard_strategy TEXT NOT NULL,
+      example_condition TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS superbase_apis (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      domain TEXT NOT NULL,
+      api_name TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      signature TEXT NOT NULL,
+      summary TEXT NOT NULL,
+      caveat TEXT NOT NULL,
+      UNIQUE(domain, api_name)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_api_dom ON superbase_apis(domain);
+
+    CREATE TABLE IF NOT EXISTS superbase_relations (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      src_concept TEXT NOT NULL,
+      dst_concept TEXT NOT NULL,
+      relation_type TEXT NOT NULL,
+      weight INTEGER DEFAULT 8,
+      note TEXT NOT NULL,
+      UNIQUE(src_concept, dst_concept, relation_type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_rel_src ON superbase_relations(src_concept);
+
+    CREATE TABLE IF NOT EXISTS superbase_strategies (
+      strategy_id TEXT PRIMARY KEY,
+      domain TEXT NOT NULL,
+      title TEXT NOT NULL,
+      protocol_steps_json TEXT NOT NULL,
+      preserve_rules TEXT NOT NULL,
+      validation_checks TEXT NOT NULL,
+      example_template TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS superbase_error_fixes (
+      error_id TEXT PRIMARY KEY,
+      signature TEXT NOT NULL,
+      normalized_sig TEXT NOT NULL,
+      category TEXT NOT NULL,
+      root_cause TEXT NOT NULL,
+      fix_strategy TEXT NOT NULL,
+      verification_tip TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_err_norm ON superbase_error_fixes(normalized_sig);
+
+    CREATE TABLE IF NOT EXISTS superbase_combinations (
+      combo_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      trigger_id TEXT NOT NULL,
+      required_concepts_json TEXT NOT NULL,
+      composition_pattern TEXT NOT NULL,
+      description TEXT NOT NULL,
+      code_blueprint TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_combo_trig ON superbase_combinations(trigger_id);
+
+    CREATE TABLE IF NOT EXISTS superbase_style_mappings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      adjective TEXT UNIQUE NOT NULL,
+      normalized TEXT NOT NULL,
+      visual_props_json TEXT NOT NULL,
+      behavior_props_json TEXT NOT NULL,
+      audio_hint TEXT NOT NULL,
+      description TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_style_norm ON superbase_style_mappings(normalized);
+
+    CREATE TABLE IF NOT EXISTS superbase_examples (
+      example_id TEXT PRIMARY KEY,
+      category TEXT NOT NULL,
+      prompt_pt TEXT NOT NULL,
+      intent_id TEXT NOT NULL,
+      trigger_key TEXT NOT NULL,
+      actions_json TEXT NOT NULL,
+      target_scope TEXT NOT NULL,
+      preserve_hint TEXT NOT NULL,
+      implementation_notes TEXT NOT NULL,
+      code_template TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sb_ex_trig ON superbase_examples(trigger_key);
+  `);
+
+  const insSbInt = db.prepare('INSERT OR REPLACE INTO superbase_intents VALUES (?,?,?,?,?,?)');
+  for (const r of SUPERBASE_INTENTS) insSbInt.run(r);
+  insSbInt.free();
+
+  const insSbConc = db.prepare('INSERT OR REPLACE INTO superbase_concepts VALUES (?,?,?,?,?,?,?)');
+  const insSbKnow = db.prepare('INSERT INTO pt_knowledge (category, term, description) VALUES (?,?,?)');
+  const insSbLex = db.prepare('INSERT OR IGNORE INTO lexicon (word, normalized, canonical, pos, intent, weight) VALUES (?,?,?,?,?,?)');
+  const insSbWc = db.prepare('INSERT OR IGNORE INTO word_connections (src_word, dst_word, rel_type, weight) VALUES (?,?,?,?)');
+  const addSbEdge = (a, b, rel, w) => {
+    const na = normalizeWord(String(a || '')).replace(/[^a-z0-9_]/g, '');
+    const nb = normalizeWord(String(b || '')).replace(/[^a-z0-9_]/g, '');
+    if (na.length >= 2 && nb.length >= 2 && na !== nb) insSbWc.run([na, nb, rel, w]);
+  };
+
+  for (const r of SUPERBASE_CONCEPTS) {
+    insSbConc.run(r);
+    insSbKnow.run([`Superbase · ${r[1].toUpperCase()}`, r[3], r[4]]);
+    for (const kw of String(r[5] || '').split(/\s+/)) {
+      const nk = normalizeWord(kw);
+      if (nk.length >= 3) {
+        insSbLex.run([kw, nk, r[0], 'CONCEPT', `SB_${r[1].toUpperCase()}`, r[6]]);
+        addSbEdge(nk, r[0], 'superbase_conceito', 0.92);
+      }
+    }
+  }
+  insSbConc.free();
+
+  const insSbSyn = db.prepare('INSERT OR REPLACE INTO superbase_synonyms (phrase, normalized, canonical_concept, slot_type, weight) VALUES (?,?,?,?,?)');
+  for (const [phrase, target, slot, weight] of SUPERBASE_SYNONYMS) {
+    const norm = normalizeWord(phrase);
+    insSbSyn.run([phrase, norm, target, slot, weight]);
+    const head = norm.split(/\s+/)[0];
+    if (head && head.length >= 3) addSbEdge(head, target, `sb_${slot}`, Math.min(1, weight / 10));
+  }
+  insSbSyn.free();
+
+  const insSbEvt = db.prepare('INSERT OR REPLACE INTO superbase_events VALUES (?,?,?,?,?,?,?)');
+  for (const r of SUPERBASE_EVENTS) {
+    insSbEvt.run(r);
+    for (const t of String(r[3] || '').split(',')) {
+      addSbEdge(t.trim().split(/\s+/)[0], `evt_${r[0]}`, 'sb_evento', 0.95);
+    }
+  }
+  insSbEvt.free();
+
+  const insSbApi = db.prepare('INSERT OR REPLACE INTO superbase_apis (domain, api_name, kind, signature, summary, caveat) VALUES (?,?,?,?,?,?)');
+  for (const r of SUPERBASE_APIS) insSbApi.run(r);
+  insSbApi.free();
+
+  const insSbRel = db.prepare('INSERT OR REPLACE INTO superbase_relations (src_concept, dst_concept, relation_type, weight, note) VALUES (?,?,?,?,?)');
+  for (const r of SUPERBASE_RELATIONS) {
+    insSbRel.run(r);
+    addSbEdge(r[0], r[1], `sb_${r[2]}`, Math.min(1, r[3] / 10));
+  }
+  insSbRel.free();
+
+  const insSbStrat = db.prepare('INSERT OR REPLACE INTO superbase_strategies VALUES (?,?,?,?,?,?,?)');
+  for (const r of SUPERBASE_STRATEGIES) {
+    insSbStrat.run(r);
+    insSbKnow.run(['Superbase · Estratégia', r[2], `${r[4]} | Validação: ${r[5]}`]);
+  }
+  insSbStrat.free();
+
+  const insSbErr = db.prepare('INSERT OR REPLACE INTO superbase_error_fixes VALUES (?,?,?,?,?,?,?)');
+  for (const r of SUPERBASE_ERROR_FIXES) {
+    insSbErr.run(r);
+    insSbKnow.run(['Superbase · Diagnóstico', r[1], `${r[4]} Correção: ${r[5]}`]);
+  }
+  insSbErr.free();
+
+  const insSbCombo = db.prepare('INSERT OR REPLACE INTO superbase_combinations VALUES (?,?,?,?,?,?,?)');
+  for (const r of SUPERBASE_COMBINATIONS) {
+    insSbCombo.run(r);
+    insSbKnow.run(['Superbase · Composição', r[1], `${r[4]} — ${r[5]}`]);
+  }
+  insSbCombo.free();
+
+  const insSbStyle = db.prepare('INSERT OR REPLACE INTO superbase_style_mappings (adjective, normalized, visual_props_json, behavior_props_json, audio_hint, description) VALUES (?,?,?,?,?,?)');
+  for (const r of SUPERBASE_STYLE_MAPPINGS) {
+    insSbStyle.run(r);
+    addSbEdge(r[1], `style_${r[1].replace(/\s+/g, '_')}`, 'sb_estilo', 0.9);
+  }
+  insSbStyle.free();
+
+  const insSbEx = db.prepare('INSERT OR REPLACE INTO superbase_examples VALUES (?,?,?,?,?,?,?,?,?,?)');
+  for (const r of SUPERBASE_EXAMPLES) insSbEx.run(r);
+  insSbEx.free();
+
+  insSbKnow.free();
+  insSbLex.free();
+  insSbWc.free();
+
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 25M+ Superbase Generalista')");
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v10-superbase-generalist')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('language', 'pt-BR')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('built_at', ?)", [new Date().toISOString()]);
 
@@ -1028,6 +1258,17 @@ async function main() {
     'web_reference',
     'component_library',
     'word_connections',
+    'superbase_intents',
+    'superbase_concepts',
+    'superbase_synonyms',
+    'superbase_events',
+    'superbase_apis',
+    'superbase_relations',
+    'superbase_strategies',
+    'superbase_error_fixes',
+    'superbase_combinations',
+    'superbase_style_mappings',
+    'superbase_examples',
   ]) {
     counts[t] = db.exec(`SELECT COUNT(*) FROM ${t}`)[0].values[0][0];
   }

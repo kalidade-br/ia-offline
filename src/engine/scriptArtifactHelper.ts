@@ -151,18 +151,27 @@ export function wrapScriptAsArtifact(params: {
   review?: CodeReviewReport | null;
   diff?: CodeDiff;
 }): { files: GeneratedFiles; plan: GenerationPlan } {
-  const previewHtml = buildScriptPreviewHtml(
-    params.title,
-    params.filename,
-    params.description,
-    params.code,
-    params.bookmarklet
-  );
+  const isSvgFile = /\.svg$/i.test(params.filename);
+  const svgPreviewHtml = isSvgFile
+    ? `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(params.title)}</title><style>body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0f172a;color:#f8fafc;font-family:system-ui,sans-serif;padding:20px}.card{background:#1e293b;border:1px solid #334155;border-radius:20px;padding:24px;max-width:460px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.45)}.box{width:240px;height:240px;margin:14px auto;border-radius:16px;display:flex;align-items:center;justify-content:center;background-image:linear-gradient(45deg,#334155 25%,transparent 25%),linear-gradient(-45deg,#334155 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#334155 75%),linear-gradient(-45deg,transparent 75%,#334155 75%);background-size:20px 20px;background-position:0 0,0 10px,10px -10px,-10px 0;background-color:#0f172a;padding:12px}.box img{max-width:100%;max-height:100%;image-rendering:pixelated}.btns{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:14px}button{border:none;border-radius:10px;padding:9px 14px;font-weight:700;cursor:pointer;font-size:12px;background:#334155;color:#fff}.ok{background:#10b981;color:#022c22}.dl{background:#38bdf8;color:#082f49}pre{text-align:left;background:#020617;padding:10px;border-radius:10px;font-size:10px;max-height:120px;overflow:auto;color:#cbd5e1;margin-top:14px}</style></head><body><div class="card"><h2 style="margin:0 0 6px;font-size:18px">${escapeHtml(params.title)}</h2><p style="margin:0;color:#94a3b8;font-size:12px">${escapeHtml(params.description)}</p><div class="box"><img id="pic" alt="${escapeHtml(params.title)}"></div><div class="btns"><button class="ok" id="cSvg" type="button">Copiar SVG</button><button id="cB64" type="button">Copiar Base64</button><button class="dl" id="dSvg" type="button">Baixar .SVG</button><button class="dl" id="dPng" type="button">Baixar .PNG HD</button></div><pre id="raw"></pre></div><script>const svg=${JSON.stringify(params.code)};const b64='data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(svg)));document.getElementById('pic').src=b64;document.getElementById('raw').textContent=svg;document.getElementById('cSvg').onclick=()=>navigator.clipboard?.writeText(svg);document.getElementById('cB64').onclick=()=>navigator.clipboard?.writeText(b64);document.getElementById('dSvg').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([svg],{type:'image/svg+xml'}));a.download=${JSON.stringify(params.filename)};a.click();};document.getElementById('dPng').onclick=()=>{const im=new Image();im.onload=()=>{const w=Math.max(256,im.naturalWidth||512),c=document.createElement('canvas');c.width=w;c.height=w;const x=c.getContext('2d');x.imageSmoothingEnabled=false;x.drawImage(im,0,0,w,w);c.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=${JSON.stringify(params.filename.replace(/\.svg$/i, '.png'))};a.click();});};im.src=b64;};</script></body></html>`
+    : '';
+
+  const previewHtml = isSvgFile
+    ? svgPreviewHtml
+    : buildScriptPreviewHtml(
+        params.title,
+        params.filename,
+        params.description,
+        params.code,
+        params.bookmarklet
+      );
 
   const files: GeneratedFiles = {
     singleHtml: previewHtml,
     indexHtml: previewHtml,
-    styleCss: '/* Script JavaScript standalone — não requer CSS externo. */',
+    styleCss: isSvgFile
+      ? '/* Sprite SVG vetorial — estilos embutidos no próprio SVG. */'
+      : '/* Script JavaScript standalone — não requer CSS externo. */',
     scriptJs: params.code,
   };
 
@@ -173,28 +182,30 @@ export function wrapScriptAsArtifact(params: {
     blueprintId: params.filename.replace(/[^a-z0-9]+/gi, '_').toLowerCase(),
     blueprintTitle: params.title,
     theme: {
-      id: 'script',
-      name: 'Utilitário JS',
-      isDark: false,
+      id: isSvgFile ? 'svg' : 'script',
+      name: isSvgFile ? 'Sprite SVG HD' : 'Utilitário JS',
+      isDark: isSvgFile,
       primary: '#0f172a',
       accent: '#10b981',
-      bg: '#f8fafc',
-      surface: '#ffffff',
-      text: '#0f172a',
+      bg: isSvgFile ? '#0f172a' : '#f8fafc',
+      surface: isSvgFile ? '#1e293b' : '#ffffff',
+      text: isSvgFile ? '#f8fafc' : '#0f172a',
     },
-    includedModules: ['JavaScript Standalone', ...(params.bookmarklet ? ['Bookmarklet'] : [])],
+    includedModules: isSvgFile
+      ? ['SVG Vetorial HD', 'Auto-Contorno', 'Base64 Pronto', 'Export PNG']
+      : ['JavaScript Standalone', ...(params.bookmarklet ? ['Bookmarklet'] : [])],
     includedAssets: [],
     withSound: false,
     withStorage: false,
     appliedHtmlRules: [],
     customTitle: params.title,
-    mode: 'separated' as OutputMode,
+    mode: isSvgFile ? ('single' as OutputMode) : ('separated' as OutputMode),
     confidence: 1,
     elapsedMs: params.elapsedMs,
     thinkingSteps: params.steps,
     filename: params.filename,
-    language: 'javascript',
-    isScriptArtifact: true,
+    language: isSvgFile ? 'html' : 'javascript',
+    isScriptArtifact: !isSvgFile,
     bookmarklet: params.bookmarklet,
     review: params.review ?? null,
     diff: params.diff,

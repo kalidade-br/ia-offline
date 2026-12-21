@@ -47,6 +47,9 @@ export interface UploadedFilePayload {
   content: string;
   size: number;
   language: string;
+  isImage?: boolean;
+  dataUri?: string;
+  targetHint?: string;
 }
 
 export interface CodeReviewReport {
@@ -280,4 +283,16 @@ export interface DatabaseStats {
   nnTotalParams: number;
   nnAccuracy: number;
   nnValAccuracy: number;
+  superbaseConceptsCount?: number;
+  superbaseSynonymsCount?: number;
+  superbaseIntentsCount?: number;
+  superbaseEventsCount?: number;
+  superbaseApisCount?: number;
+  superbaseRelationsCount?: number;
+  superbaseStrategiesCount?: number;
+  superbaseErrorsCount?: number;
+  superbaseCombosCount?: number;
+  superbaseStylesCount?: number;
+  superbaseExamplesCount?: number;
+  wordConnectionsCount?: number;
 }

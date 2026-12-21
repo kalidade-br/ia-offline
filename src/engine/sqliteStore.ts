@@ -186,9 +186,12 @@ export class ForjaDatabase {
         candidate.exec('SELECT COUNT(*) FROM nn_weights');
         candidate.exec('SELECT COUNT(*) FROM nn_examples');
         candidate.exec('SELECT COUNT(*) FROM word_connections');
+        candidate.exec('SELECT COUNT(*) FROM superbase_concepts');
+        candidate.exec('SELECT COUNT(*) FROM superbase_combinations');
+        candidate.exec('SELECT COUNT(*) FROM superbase_synonyms');
         const verRes = candidate.exec("SELECT value FROM model_meta WHERE key = 'db_schema_version'");
         const ver = String(verRes[0]?.values[0]?.[0] ?? '');
-        if (ver !== 'v6-wordgraph-3m') {
+        if (ver !== 'v10-superbase-generalist') {
           throw new Error('Versão antiga do banco em cache.');
         }
         this.db = candidate;
@@ -339,6 +342,18 @@ export class ForjaDatabase {
           return 0;
         }
       })(),
+      superbaseConceptsCount: count('superbase_concepts'),
+      superbaseSynonymsCount: count('superbase_synonyms'),
+      superbaseIntentsCount: count('superbase_intents'),
+      superbaseEventsCount: count('superbase_events'),
+      superbaseApisCount: count('superbase_apis'),
+      superbaseRelationsCount: count('superbase_relations'),
+      superbaseStrategiesCount: count('superbase_strategies'),
+      superbaseErrorsCount: count('superbase_error_fixes'),
+      superbaseCombosCount: count('superbase_combinations'),
+      superbaseStylesCount: count('superbase_style_mappings'),
+      superbaseExamplesCount: count('superbase_examples'),
+      wordConnectionsCount: count('word_connections'),
     };
   }
 
@@ -517,6 +532,61 @@ export class ForjaDatabase {
       return rows.map((r) => r.word);
     } catch {
       return [];
+    }
+  }
+
+  querySuperbaseContext(prompt: string): {
+    synonyms: { phrase: string; canonical_concept: string; slot_type: string; weight: number }[];
+    concepts: { concept_id: string; name: string; category: string }[];
+    combinations: { combo_id: string; title: string; trigger_id: string; composition_pattern: string }[];
+    styles: { adjective: string; visual_props_json: string; behavior_props_json: string }[];
+    errorFixes: { signature: string; root_cause: string; fix_strategy: string }[];
+    examples: { prompt_pt: string; trigger_key: string; actions_json: string }[];
+  } {
+    const norm = normalizePt(prompt);
+    const empty = { synonyms: [], concepts: [], combinations: [], styles: [], errorFixes: [], examples: [] };
+    if (!norm || !this.db) return empty;
+    try {
+      const allSyns = this.queryRows<{ phrase: string; normalized: string; canonical_concept: string; slot_type: string; weight: number }>(
+        'SELECT phrase, normalized, canonical_concept, slot_type, weight FROM superbase_synonyms'
+      );
+      const synonyms = allSyns.filter((s) => s.normalized && norm.includes(s.normalized));
+
+      const tokens = Array.from(new Set(norm.split(/[^a-z0-9]+/).filter((t) => t.length >= 4))).slice(0, 12);
+      const allConcepts = this.queryRows<{ concept_id: string; name: string; category: string; keywords: string }>(
+        'SELECT concept_id, name, category, keywords FROM superbase_concepts'
+      );
+      const concepts = allConcepts
+        .filter((c) => tokens.some((t) => c.keywords.includes(t) || normalizePt(c.name).includes(t)))
+        .slice(0, 10)
+        .map(({ concept_id, name, category }) => ({ concept_id, name, category }));
+
+      const trigKeys = new Set(synonyms.filter((s) => s.slot_type === 'trigger').map((s) => s.canonical_concept.replace(/^event_/, '')));
+      const allCombos = this.queryRows<{ combo_id: string; title: string; trigger_id: string; composition_pattern: string }>(
+        'SELECT combo_id, title, trigger_id, composition_pattern FROM superbase_combinations'
+      );
+      const combinations = allCombos.filter(
+        (c) => trigKeys.has(c.trigger_id) || tokens.some((t) => normalizePt(`${c.title} ${c.composition_pattern}`).includes(t))
+      ).slice(0, 5);
+
+      const allStyles = this.queryRows<{ adjective: string; normalized: string; visual_props_json: string; behavior_props_json: string }>(
+        'SELECT adjective, normalized, visual_props_json, behavior_props_json FROM superbase_style_mappings'
+      );
+      const styles = allStyles.filter((st) => norm.includes(st.normalized));
+
+      const allErrs = this.queryRows<{ signature: string; normalized_sig: string; root_cause: string; fix_strategy: string }>(
+        'SELECT signature, normalized_sig, root_cause, fix_strategy FROM superbase_error_fixes'
+      );
+      const errorFixes = allErrs.filter((er) => er.normalized_sig && norm.includes(er.normalized_sig));
+
+      const allEx = this.queryRows<{ prompt_pt: string; trigger_key: string; actions_json: string }>(
+        'SELECT prompt_pt, trigger_key, actions_json FROM superbase_examples'
+      );
+      const examples = allEx.filter((ex) => trigKeys.has(ex.trigger_key)).slice(0, 4);
+
+      return { synonyms, concepts, combinations, styles, errorFixes, examples };
+    } catch {
+      return empty;
     }
   }
 }

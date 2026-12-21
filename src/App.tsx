@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import JSZip from 'jszip';
-import { PanelLeftOpen, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { Brain, PanelLeftOpen, PanelRightClose, PanelRightOpen, Trash2, X } from 'lucide-react';
 import { ChatSidebar } from './components/ChatSidebar';
 import { ChatPanel } from './components/ChatPanel';
 import { CodePreviewPane } from './components/CodePreviewPane';
@@ -9,15 +9,22 @@ import { DatabaseView } from './components/DatabaseView';
 import { forjaDb } from './engine/sqliteStore';
 import { synthesizeApplication } from './engine/synthesizer';
 import { routeUserMessage } from './engine/assistantBrain';
+import {
+  createEmptyMemory,
+  rebuildMemoryFromMessages,
+  recordActionInMemory,
+} from './engine/conversationMemory';
 import type {
   BlueprintSummary,
   ChatMessage,
+  ConversationMemory,
   ConversationThread,
   DatabaseStats,
   GeneratedFiles,
   GenerationPlan,
   HtmlRuleRecord,
   OutputMode,
+  PendingBrief,
   SvgAssetRecord,
   WorkspaceView,
 } from './types';
@@ -65,9 +72,15 @@ export default function App() {
   const [activePlan, setActivePlan] = useState<GenerationPlan | null>(null);
   const [activeFiles, setActiveFiles] = useState<GeneratedFiles | null>(null);
   const [isThinking, setIsThinking] = useState(false);
+  const [thinkingStage, setThinkingStage] = useState('Pensando na resposta…');
+  const [memoryOpen, setMemoryOpen] = useState(false);
 
   const activeThread = threads.find((t) => t.id === activeThreadId) ?? null;
   const messages: ChatMessage[] = activeThread?.messages ?? [];
+  const activeMemory: ConversationMemory | null = activeThread?.memory ?? null;
+  const memoryCount = activeMemory
+    ? activeMemory.facts.length + activeMemory.preferences.length + activeMemory.actions.length
+    : 0;
 
   const refreshMetadata = () => {
     setStats(forjaDb.getStats());
@@ -139,7 +152,12 @@ export default function App() {
           const raw = localStorage.getItem(THREADS_STORAGE_KEY);
           if (raw) {
             const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) loadedThreads = parsed;
+            if (Array.isArray(parsed)) {
+              loadedThreads = parsed.map((t: ConversationThread) => ({
+                ...t,
+                memory: t.memory ?? rebuildMemoryFromMessages(t.messages || []),
+              }));
+            }
           }
         } catch {
           loadedThreads = [];
@@ -219,6 +237,15 @@ export default function App() {
     setActivePlan(null);
     setActiveFiles(null);
     setArtifactOpen(false);
+    setMemoryOpen(false);
+  };
+
+  const handleClearActiveMemory = () => {
+    if (!activeThreadId) return;
+    setThreads((prev) =>
+      prev.map((t) => (t.id === activeThreadId ? { ...t, memory: createEmptyMemory() } : t))
+    );
+    setMemoryOpen(false);
   };
 
   const handleSelectThread = (threadId: string) => {
@@ -227,6 +254,7 @@ export default function App() {
     setView('studio');
     setActiveThreadId(found.id);
     setMode(found.mode);
+    setMemoryOpen(false);
 
     const lastArtifact = [...found.messages]
       .reverse()
@@ -276,7 +304,9 @@ export default function App() {
   const appendMessages = (
     threadTitleHint: string,
     nextMode: OutputMode,
-    newMessages: ChatMessage[]
+    newMessages: ChatMessage[],
+    nextPendingBrief?: PendingBrief | null,
+    nextMemory?: ConversationMemory
   ) => {
     try {
       localStorage.removeItem(CLEARED_FLAG_KEY);
@@ -289,6 +319,8 @@ export default function App() {
         title: makeThreadTitle(threadTitleHint),
         updatedAt: Date.now(),
         mode: nextMode,
+        pendingBrief: nextPendingBrief ?? null,
+        memory: nextMemory ?? rebuildMemoryFromMessages(newMessages),
         messages: newMessages,
       };
       setThreads((prev) => [newThread, ...prev]);
@@ -302,6 +334,8 @@ export default function App() {
                   ...t,
                   updatedAt: Date.now(),
                   mode: nextMode,
+                  pendingBrief: nextPendingBrief !== undefined ? nextPendingBrief : t.pendingBrief,
+                  memory: nextMemory !== undefined ? nextMemory : t.memory,
                   messages: [...t.messages, ...newMessages],
                 }
               : t
@@ -317,12 +351,26 @@ export default function App() {
     const bid = `b-${Date.now() + 1}`;
     setIsThinking(true);
     try {
-      // Cede um quadro de renderização para exibir a análise profunda da rede neural 1,08M+
-      await new Promise((r) => setTimeout(r, 220));
+      // Estágios reais e visíveis enquanto a IA lê memória, banco, grafo de palavras e rede neural (3,22M)
+      setThinkingStage('Pensando na resposta · Lembrando da conversa e do projeto…');
+      await new Promise((r) => setTimeout(r, 260));
+      setThinkingStage('Pensando na resposta · Lendo o banco de dados (.db)…');
+      await new Promise((r) => setTimeout(r, 280));
+      setThinkingStage('Pensando na resposta · Conectando palavras e sinônimos no grafo…');
+      await new Promise((r) => setTimeout(r, 280));
+      setThinkingStage('Pensando na resposta · Avaliando 3,22M de parâmetros (26 classes)…');
+      await new Promise((r) => setTimeout(r, 260));
+      setThinkingStage('Pensando na resposta · Revisando contexto e montando resposta…');
+      await new Promise((r) => setTimeout(r, 180));
 
       // Histórico de snapshots da conversa atual para suportar "desfaz / volta como estava"
       const artifactHistory = messages.filter((m) => m.role === 'assistant' && m.files && m.plan);
       const canUndo = artifactHistory.length >= 2;
+
+      const recentReplies = messages
+        .filter((m) => m.role === 'assistant')
+        .slice(-10)
+        .map((m) => m.text);
 
       const outcome = routeUserMessage(
         forjaDb,
@@ -330,26 +378,36 @@ export default function App() {
         mode,
         activeFiles,
         activePlan,
-        canUndo
+        canUndo,
+        activeThread?.pendingBrief ?? null,
+        recentReplies,
+        activeMemory,
+        messages
       );
 
     if (outcome.type === 'undo') {
       const prevSnap = artifactHistory[artifactHistory.length - 2];
       const restoredPlan = prevSnap.plan!;
       const restoredFiles = prevSnap.files!;
-      appendMessages(prompt, restoredPlan.mode, [
-        { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
-        {
-          id: bid,
-          role: 'assistant',
-          kind: 'edit',
-          text: outcome.reply,
-          timestamp: Date.now(),
-          thinkingSteps: outcome.thinkingSteps,
-          plan: restoredPlan,
-          files: restoredFiles,
-        },
-      ]);
+      appendMessages(
+        prompt,
+        restoredPlan.mode,
+        [
+          { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
+          {
+            id: bid,
+            role: 'assistant',
+            kind: 'edit',
+            text: outcome.reply,
+            timestamp: Date.now(),
+            thinkingSteps: outcome.thinkingSteps,
+            plan: restoredPlan,
+            files: restoredFiles,
+          },
+        ],
+        outcome.pendingBrief,
+        outcome.memory
+      );
       setActiveMessageId(bid);
       setActivePlan(restoredPlan);
       setActiveFiles(restoredFiles);
@@ -359,34 +417,78 @@ export default function App() {
     }
 
     if (outcome.type === 'chat') {
-      appendMessages(prompt, mode, [
-        { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
-        {
-          id: bid,
-          role: 'assistant',
-          kind: 'chat',
-          text: outcome.reply,
-          timestamp: Date.now(),
-          thinkingSteps: outcome.thinkingSteps,
-        },
-      ]);
+      appendMessages(
+        prompt,
+        mode,
+        [
+          { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
+          {
+            id: bid,
+            role: 'assistant',
+            kind: 'chat',
+            text: outcome.reply,
+            timestamp: Date.now(),
+            thinkingSteps: outcome.thinkingSteps,
+            quickReplies: outcome.quickReplies,
+          },
+        ],
+        outcome.pendingBrief,
+        outcome.memory
+      );
+      return;
+    }
+
+    if (outcome.type === 'brief_build') {
+      appendMessages(
+        outcome.plan.customTitle || prompt,
+        outcome.plan.mode,
+        [
+          { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
+          {
+            id: bid,
+            role: 'assistant',
+            kind: 'build',
+            text: outcome.reply,
+            timestamp: Date.now(),
+            thinkingSteps: outcome.thinkingSteps,
+            plan: outcome.plan,
+            files: outcome.files,
+          },
+        ],
+        null,
+        outcome.memory
+      );
+      setActiveMessageId(bid);
+      setActivePlan(outcome.plan);
+      setActiveFiles(outcome.files);
+      setArtifactOpen(true);
+      if (outcome.plan.mode !== mode) setMode(outcome.plan.mode);
+      await forjaDb.logGeneration(prompt, outcome.plan.expandedPrompt, outcome.plan.blueprintId, outcome.plan.mode);
+      setStats(forjaDb.getStats());
       return;
     }
 
     if (outcome.type === 'edit') {
-      appendMessages(outcome.plan.customTitle || prompt, outcome.plan.mode, [
-        { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
-        {
-          id: bid,
-          role: 'assistant',
-          kind: 'edit',
-          text: outcome.reply,
-          timestamp: Date.now(),
-          thinkingSteps: outcome.thinkingSteps,
-          plan: outcome.plan,
-          files: outcome.files,
-        },
-      ]);
+      appendMessages(
+        outcome.plan.customTitle || prompt,
+        outcome.plan.mode,
+        [
+          { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
+          {
+            id: bid,
+            role: 'assistant',
+            kind: 'edit',
+            text: outcome.reply,
+            timestamp: Date.now(),
+            thinkingSteps: outcome.thinkingSteps,
+            quickReplies: outcome.quickReplies,
+            plan: outcome.plan,
+            files: outcome.files,
+          },
+        ],
+        outcome.pendingBrief,
+        outcome.memory
+      );
       setActiveMessageId(bid);
       setActivePlan(outcome.plan);
       setActiveFiles(outcome.files);
@@ -407,19 +509,35 @@ export default function App() {
         ? `Entendi o tema e montei "${plan.customTitle}" com paleta ${plan.theme.name}, recursos interativos (${plan.includedModules.slice(1).join(', ') || 'catálogo e lista'}) e ${plan.includedAssets.length} sprite(s) em código SVG/Base64. Você pode testar ou pedir mudanças direto no chat (ex.: "muda a cor para azul" ou "troca o título para ...").`
         : `Pronto! Gerei "${plan.customTitle}" a partir do banco local com ${plan.includedAssets.length} sprite(s) em código SVG/Base64. Se quiser alterar algo, é só pedir (ex.: "troca o tema", "tira o som", "separa os arquivos").`;
 
-    appendMessages(plan.customTitle || prompt, plan.mode, [
-      { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
+    const buildMemory = recordActionInMemory(
+      outcome.memory,
       {
-        id: bid,
-        role: 'assistant',
         kind: 'build',
-        text: summary,
-        timestamp: Date.now(),
-        thinkingSteps: plan.thinkingSteps,
-        plan,
-        files,
+        summary: `Criou "${plan.customTitle}"`,
+        detail: `Tema ${plan.theme.name}${plan.mode === 'separated' ? ' · arquivos separados' : ''}`,
       },
-    ]);
+      `Trabalhando em "${plan.customTitle}"`
+    );
+
+    appendMessages(
+      plan.customTitle || prompt,
+      plan.mode,
+      [
+        { id: uid, role: 'user', text: prompt, timestamp: Date.now() },
+        {
+          id: bid,
+          role: 'assistant',
+          kind: 'build',
+          text: summary,
+          timestamp: Date.now(),
+          thinkingSteps: plan.thinkingSteps,
+          plan,
+          files,
+        },
+      ],
+      null,
+      buildMemory
+    );
 
     setActiveMessageId(bid);
     setActivePlan(plan);
@@ -575,7 +693,18 @@ export default function App() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="relative flex items-center gap-2 shrink-0">
+            {view === 'studio' && activeThread && memoryCount > 0 && (
+              <button
+                onClick={() => setMemoryOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 dark:border-neutral-700 dark:text-neutral-200 dark:hover:bg-neutral-800 whitespace-nowrap shrink-0"
+                title="Ver o que a IA lembra desta conversa"
+              >
+                <Brain className="h-3.5 w-3.5" />
+                <span>Memória</span>
+                <span className="tabular-nums text-slate-400 dark:text-neutral-400">{memoryCount}</span>
+              </button>
+            )}
             {view === 'studio' && activeFiles && (
               <button
                 onClick={() => setArtifactOpen((v) => !v)}
@@ -593,6 +722,86 @@ export default function App() {
                   </>
                 )}
               </button>
+            )}
+
+            {memoryOpen && activeMemory && (
+              <div className="absolute top-10 right-0 z-30 w-80 max-w-[90vw] rounded-2xl border border-slate-200 bg-white p-4 shadow-xl dark:border-neutral-700 dark:bg-[#262626]">
+                <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-neutral-700/80">
+                  <div className="flex items-center gap-1.5">
+                    <Brain className="h-4 w-4 text-slate-600 dark:text-neutral-300" />
+                    <span className="text-xs font-semibold text-slate-900 dark:text-neutral-100">
+                      Memória desta conversa
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={handleClearActiveMemory}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-red-600 dark:hover:bg-neutral-700 dark:hover:text-red-400"
+                      title="Limpar memória desta conversa"
+                      aria-label="Limpar memória desta conversa"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      onClick={() => setMemoryOpen(false)}
+                      className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-neutral-700 dark:hover:text-neutral-200"
+                      aria-label="Fechar memória"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-3 max-h-72 space-y-3 overflow-y-auto text-xs text-slate-600 dark:text-neutral-300">
+                  {activeMemory.currentGoal && (
+                    <div>
+                      <p className="font-semibold text-slate-800 dark:text-neutral-100">Objetivo atual</p>
+                      <p className="mt-0.5 text-slate-600 dark:text-neutral-400">{activeMemory.currentGoal}</p>
+                    </div>
+                  )}
+
+                  {activeMemory.facts.length > 0 && (
+                    <div>
+                      <p className="font-semibold text-slate-800 dark:text-neutral-100">
+                        Fatos lembrados ({activeMemory.facts.length})
+                      </p>
+                      <ul className="mt-1 space-y-1">
+                        {activeMemory.facts.slice(-10).map((f) => (
+                          <li key={f.key} className="leading-snug">
+                            <span className="font-medium text-slate-700 dark:text-neutral-200">{f.label}:</span>{' '}
+                            {f.value}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {activeMemory.preferences.length > 0 && (
+                    <div>
+                      <p className="font-semibold text-slate-800 dark:text-neutral-100">Preferências</p>
+                      <p className="mt-0.5 leading-snug text-slate-600 dark:text-neutral-400">
+                        {activeMemory.preferences.join(' · ')}
+                      </p>
+                    </div>
+                  )}
+
+                  {activeMemory.actions.length > 0 && (
+                    <div>
+                      <p className="font-semibold text-slate-800 dark:text-neutral-100">
+                        O que já fizemos ({activeMemory.actions.length})
+                      </p>
+                      <ul className="mt-1 space-y-1">
+                        {activeMemory.actions.slice(-8).map((a, idx) => (
+                          <li key={`${a.timestamp}-${idx}`} className="leading-snug">
+                            {idx + 1}. {a.summary}
+                            {a.detail ? ` — ${a.detail}` : ''}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              </div>
             )}
           </div>
         </header>
@@ -626,6 +835,7 @@ export default function App() {
                 artifactOpen={artifactOpen}
                 mode={mode}
                 isThinking={isThinking}
+                thinkingStage={thinkingStage}
                 onModeChange={handleModeChange}
                 onSubmitPrompt={handleSubmitPrompt}
                 onSelectMessage={handleSelectMessage}

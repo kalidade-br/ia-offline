@@ -32,6 +32,7 @@ interface ChatPanelProps {
   artifactOpen: boolean;
   mode: OutputMode;
   isThinking?: boolean;
+  thinkingStage?: string;
   onModeChange: (mode: OutputMode) => void;
   onSubmitPrompt: (prompt: string) => void;
   onSelectMessage: (msg: ChatMessage) => void;
@@ -39,24 +40,24 @@ interface ChatPanelProps {
 
 const STARTER_PROMPTS = [
   {
-    title: 'Site Bom Dia',
-    prompt: 'faz um site bom dia',
-    detail: 'Relógio ao vivo, mensagens e checklist da manhã',
+    title: 'Hello World em HTML',
+    prompt: 'hello world em html simples',
+    detail: 'Peça depois: "somente texto", "sem fonte" ou "sem css"',
+  },
+  {
+    title: 'Jogo do Dino Chrome',
+    prompt: 'faz jogo do dino chrome com som e recorde',
+    detail: 'Peça depois: "coloque um final de chegada" ou "3 vidas"',
+  },
+  {
+    title: 'Quero um site',
+    prompt: 'quero um site',
+    detail: 'Pergunta antes sem adivinhar e monta sob medida',
   },
   {
     title: 'Site para Gamer',
     prompt: 'faz um site para gamer',
     detail: 'Tema escuro, catálogo de jogos/setup e clã',
-  },
-  {
-    title: 'Hello World em HTML',
-    prompt: 'hello world em html simples',
-    detail: 'Página básica com troca de idioma e cor',
-  },
-  {
-    title: 'Jogo do Dino Chrome',
-    prompt: 'faz jogo do dino chrome com som e recorde',
-    detail: 'Canvas com sprites SVG/Base64 e ciclo dia/noite',
   },
 ];
 
@@ -67,6 +68,7 @@ export function ChatPanel({
   artifactOpen,
   mode,
   isThinking = false,
+  thinkingStage = 'Pensando na resposta…',
   onModeChange,
   onSubmitPrompt,
   onSelectMessage,
@@ -246,7 +248,7 @@ export function ChatPanel({
           {isThinking && (
             <div className="mt-3 flex items-center justify-center gap-2 text-xs text-slate-500 dark:text-neutral-400">
               <Brain className="h-3.5 w-3.5 animate-pulse" />
-              <span>Analisando na rede neural local (1,08M parâmetros) e no banco PT-BR…</span>
+              <span>{thinkingStage}</span>
             </div>
           )}
 
@@ -303,6 +305,22 @@ export function ChatPanel({
                   <p className="whitespace-pre-line text-[15px] leading-7 text-slate-800 dark:text-neutral-200">
                     {renderProse(msg.text)}
                   </p>
+
+                  {msg.quickReplies && msg.quickReplies.length > 0 && (
+                    <div className="flex flex-wrap gap-2 pt-0.5">
+                      {msg.quickReplies.map((qr) => (
+                        <button
+                          key={qr}
+                          type="button"
+                          disabled={isThinking}
+                          onClick={() => handleSend(qr)}
+                          className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 disabled:opacity-40 dark:border-neutral-700 dark:bg-[#2a2a2a] dark:text-neutral-200 dark:hover:border-neutral-600 dark:hover:bg-[#333333]"
+                        >
+                          {qr}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
                   {(() => {
                     const steps = msg.thinkingSteps || plan?.thinkingSteps;
@@ -416,7 +434,7 @@ export function ChatPanel({
               >
                 <Brain className="h-3.5 w-3.5 animate-pulse" />
               </div>
-              <span>Analisando na rede neural local (1,08M parâmetros) e no banco PT-BR…</span>
+              <span>{thinkingStage}</span>
             </div>
           )}
           <div ref={endRef} />

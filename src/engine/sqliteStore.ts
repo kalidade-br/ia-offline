@@ -185,9 +185,10 @@ export class ForjaDatabase {
         candidate.exec('SELECT COUNT(*) FROM pt_intent_synonyms');
         candidate.exec('SELECT COUNT(*) FROM nn_weights');
         candidate.exec('SELECT COUNT(*) FROM nn_examples');
+        candidate.exec('SELECT COUNT(*) FROM word_connections');
         const verRes = candidate.exec("SELECT value FROM model_meta WHERE key = 'db_schema_version'");
         const ver = String(verRes[0]?.values[0]?.[0] ?? '');
-        if (ver !== 'v4-deep-1m') {
+        if (ver !== 'v6-wordgraph-3m') {
           throw new Error('Versão antiga do banco em cache.');
         }
         this.db = candidate;

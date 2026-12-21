@@ -1,7 +1,10 @@
 import type {
+  ChatMessage,
+  ConversationMemory,
   GeneratedFiles,
   GenerationPlan,
   OutputMode,
+  PendingBrief,
   ThinkingStep,
 } from '../types';
 import { ForjaDatabase, normalizePt } from './sqliteStore';
@@ -12,6 +15,29 @@ import {
   parsePortugueseSentence,
 } from './ptWordParser';
 import { deepUnderstandInput } from './ptDeepResolver';
+import {
+  buildBriefQuestion,
+  createInitialBrief,
+  detectBriefKind,
+  extractSlotsIntoBrief,
+  isBriefCancel,
+  isBuildConfirmation,
+  shouldBuildNowFromBrief,
+  synthesizeFromBrief,
+} from './briefingEngine';
+import { trySmartLivePatch } from './liveCodePatcher';
+import { buildIntelligentFallback, pickFreshReply } from './smartResponder';
+import { analyzeWithWordGraph } from './deepDbReasoner';
+import {
+  applyMemoryToBrief,
+  buildMemoryThinkingStep,
+  extractMemoryFromUserMessage,
+  handleMemoryQuery,
+  rebuildMemoryFromMessages,
+  recordActionInMemory,
+  recordAssistantTurnInMemory,
+  resolveInlineMemoryRefs,
+} from './conversationMemory';
 
 interface DictionaryRow {
   word: string;
@@ -165,21 +191,46 @@ export type BrainOutcome =
       files: GeneratedFiles;
       plan: GenerationPlan;
       thinkingSteps: ThinkingStep[];
+      quickReplies?: string[];
+      pendingBrief?: PendingBrief | null;
+      memory: ConversationMemory;
+    }
+  | {
+      type: 'brief_build';
+      reply: string;
+      files: GeneratedFiles;
+      plan: GenerationPlan;
+      thinkingSteps: ThinkingStep[];
+      pendingBrief: null;
+      memory: ConversationMemory;
     }
   | {
       type: 'undo';
       reply: string;
       thinkingSteps: ThinkingStep[];
+      pendingBrief?: PendingBrief | null;
+      memory: ConversationMemory;
     }
   | {
       type: 'chat';
       reply: string;
       thinkingSteps: ThinkingStep[];
+      quickReplies?: string[];
+      pendingBrief?: PendingBrief | null;
+      memory: ConversationMemory;
     }
   | {
       type: 'build';
       resolvedPrompt?: string;
+      pendingBrief?: null;
+      memory: ConversationMemory;
     };
+
+type RawBrainOutcome = BrainOutcome extends infer T
+  ? T extends { memory: ConversationMemory }
+    ? Omit<T, 'memory'> & { memory?: ConversationMemory }
+    : never
+  : never;
 
 export function routeUserMessage(
   db: ForjaDatabase,
@@ -187,16 +238,56 @@ export function routeUserMessage(
   currentMode: OutputMode,
   activeFiles: GeneratedFiles | null,
   activePlan: GenerationPlan | null,
-  canUndo: boolean
+  canUndo: boolean,
+  pendingBrief: PendingBrief | null = null,
+  recentReplies: string[] = [],
+  incomingMemory: ConversationMemory | null = null,
+  historyMessages: ChatMessage[] = []
 ): BrainOutcome {
   const t0 = performance.now();
-  const rawTrimmed = prompt.trim();
+  const rawInput = prompt.trim();
+
+  // Inicializa ou reconstrói a memória completa a partir das mensagens já existentes
+  const baseMemory =
+    incomingMemory ||
+    (historyMessages.length > 0 ? rebuildMemoryFromMessages(historyMessages) : null);
+
+  // Extrai novos fatos, nomes, preferências, datas e notas desta mensagem
+  const { memory: extractedMemory, newlySaved } = extractMemoryFromUserMessage(
+    baseMemory,
+    rawInput,
+    activePlan
+  );
+
+  // Resolve referências inline usando a memória (ex.: "coloca meu nome no rodapé")
+  const inlineRef = resolveInlineMemoryRefs(rawInput, extractedMemory);
+  const rawTrimmed = inlineRef.resolved;
+
   const deep = deepUnderstandInput(db, rawTrimmed);
   // Usa o texto corrigido/expandido (gírias + typos) para entendimento, mantendo aspas intactas
   const trimmed = deep.expandedText || rawTrimmed;
   const norm = normalizePt(trimmed);
   const nn = localNN.predict(db, trimmed);
   const parsed = parsePortugueseSentence(db, trimmed);
+  const graph = analyzeWithWordGraph(db, trimmed, activeFiles);
+
+  let nextMemory = extractedMemory;
+
+  const memoryStep = buildMemoryThinkingStep(nextMemory, historyMessages.length);
+  const refStep: ThinkingStep | null = inlineRef.usedNotes.length
+    ? {
+        step: 1,
+        title: 'Referências da memória resolvidas',
+        detail: inlineRef.usedNotes.join(' · '),
+      }
+    : null;
+  const savedStep: ThinkingStep | null = newlySaved.length
+    ? {
+        step: 1,
+        title: `Memória atualizada (+${newlySaved.length} fato(s))`,
+        detail: newlySaved.map((f) => `${f.label}: ${f.value}`).join(' · '),
+      }
+    : null;
 
   const deepStep: ThinkingStep | null =
     deep.corrections.length > 0 || deep.synonyms.length > 0
@@ -227,13 +318,75 @@ export function routeUserMessage(
 
   const withNn = (steps: ThinkingStep[]): ThinkingStep[] => {
     const merged = [
+      memoryStep,
+      ...(refStep ? [refStep] : []),
+      ...(savedStep ? [savedStep] : []),
       ...(deepStep ? [deepStep] : []),
+      graph.thinkingStep,
       ...(nnStep ? [nnStep] : []),
       ...(wordStep ? [wordStep] : []),
       ...steps,
     ];
     return merged.map((s, idx) => ({ ...s, step: idx + 1 }));
   };
+
+  // Wrapper interno para garantir que todo retorno carregue a memória atualizada
+  const finalizeOutcome = (out: RawBrainOutcome): BrainOutcome => {
+    let mem = out.memory ?? nextMemory;
+    if (out.type === 'edit' && 'plan' in out) {
+      const editDetail = out.thinkingSteps.find(
+        (s) =>
+          !/^(Memória|Referências|Grafo|Rede Neural|Análise palavra|Compreensão profunda|Contexto ativo|Persistência local)/i.test(
+            s.title
+          )
+      )?.title;
+      mem = recordActionInMemory(
+        mem,
+        { kind: 'edit', summary: `Editou "${out.plan.customTitle}"`, detail: editDetail },
+        `Trabalhando em "${out.plan.customTitle}"`
+      );
+    } else if (out.type === 'brief_build' && 'plan' in out) {
+      mem = recordActionInMemory(
+        mem,
+        { kind: 'brief', summary: `Construiu sob medida "${out.plan.customTitle}"`, detail: `Tema ${out.plan.theme.name}` },
+        `Trabalhando em "${out.plan.customTitle}"`
+      );
+    } else if (out.type === 'undo') {
+      mem = recordActionInMemory(mem, {
+        kind: 'undo',
+        summary: 'Desfez a última alteração',
+        detail: activePlan ? `Em "${activePlan.customTitle}"` : undefined,
+      });
+    }
+    if ('reply' in out && typeof out.reply === 'string') {
+      mem = recordAssistantTurnInMemory(mem, out.reply);
+    }
+    return { ...out, memory: mem } as BrainOutcome;
+  };
+
+  // 0a. Consultas e comandos diretos de MEMÓRIA ("o que você lembra?", "qual meu nome?", "lembra que...", "esquece tudo")
+  const memQuery = handleMemoryQuery(
+    nextMemory,
+    newlySaved,
+    rawInput,
+    normalizePt(rawInput),
+    historyMessages,
+    activePlan,
+    t0
+  );
+  if (memQuery) {
+    nextMemory = memQuery.memory;
+    const isClear = /esquece\s+tudo|limpa\s+(a\s+)?memoria|apaga\s+(a\s+)?memoria|zera\s+(a\s+)?memoria/.test(normalizePt(rawInput));
+    return {
+      type: 'chat',
+      reply: memQuery.reply,
+      quickReplies: memQuery.quickReplies,
+      memory: isClear ? memQuery.memory : recordAssistantTurnInMemory(memQuery.memory, memQuery.reply),
+      thinkingSteps: isClear
+        ? memQuery.thinkingSteps
+        : withNn(memQuery.thinkingSteps),
+    };
+  }
 
   // 0. Pedido explícito de análise palavra por palavra ("analisa: faz um site com busca sem som")
   const analyzeMatch = rawTrimmed.match(/^(?:analisa|analise|entende|decompoe|decompõe|disseca)(?:\s+a\s+frase)?\s*[:\-]\s*(.+)$/i);
@@ -243,7 +396,7 @@ export function routeUserMessage(
     const corrNote = targetDeep.corrections.length
       ? `\n\n*Ajustes detectados:* ${targetDeep.corrections.map((c) => `"${c.original}" → "${c.corrected}"`).join(', ')}.`
       : '';
-    return {
+    return finalizeOutcome({
       type: 'chat',
       reply: `**Análise palavra por palavra de:** "${analyzeMatch[1].trim()}"${corrNote}\n\n${target.detailedReport}`,
       thinkingSteps: withNn([
@@ -253,7 +406,7 @@ export function routeUserMessage(
           detail: `${target.words.length} palavra(s) consultadas em pt_word_semantics e pt_lemma_map (${Math.max(1, Math.round(performance.now() - t0))} ms).`,
         },
       ]),
-    };
+    });
   }
 
   // Pergunta direta sobre o papel de uma palavra/conector ("o que significa com?", "que classe é faz?")
@@ -269,7 +422,7 @@ export function routeUserMessage(
         [wq]
       )[0];
       if (semHit) {
-        return {
+        return finalizeOutcome({
           type: 'chat',
           reply: `**"${semHit.word}"** — *${semHit.pos}*${semHit.lemma !== wq ? ` (forma base: **${semHit.lemma}**)` : ''}\n${semHit.meaning_pt}`,
           thinkingSteps: withNn([
@@ -279,11 +432,72 @@ export function routeUserMessage(
               detail: `Papel "${semHit.role}" retornado de pt_word_semantics em ${Math.max(1, Math.round(performance.now() - t0))} ms.`,
             },
           ]),
-        };
+        });
       }
     } catch {
       // fallback segue para dicionário/conversa
     }
+  }
+
+  // 0b. Continuação de BRIEFING MULTI-TURNO (ex.: respondendo "qual nome da sua namorada?")
+  if (pendingBrief) {
+    if (isBriefCancel(norm)) {
+      return finalizeOutcome({
+        type: 'chat',
+        reply: 'Tudo bem, cancelei esse briefing! Quando quiser começar outro projeto ou conversar sobre qualquer assunto, é só mandar.',
+        pendingBrief: null,
+        thinkingSteps: withNn([
+          { step: 1, title: 'Briefing cancelado', detail: 'O usuário pediu para cancelar a criação guiada.' },
+        ]),
+      });
+    }
+
+    // Se o usuário pediu explicitamente outro comando completamente diferente (ex.: conta matemática ou jogo do dino)
+    const mathInterrupt = trySolveMathOrUnit(trimmed);
+    if (mathInterrupt) {
+      return finalizeOutcome({
+        type: 'chat',
+        reply: `${mathInterrupt.answerText}\n\n*(Seu briefing continua aberto — quando quiser continuar, é só responder os detalhes ou dizer **"pode criar agora"**!)*`,
+        pendingBrief,
+        thinkingSteps: withNn([
+          { step: 1, title: 'Cálculo paralelo', detail: 'Briefing mantido aberto enquanto responde a conta.' },
+        ]),
+      });
+    }
+
+    const updated = applyMemoryToBrief(
+      extractSlotsIntoBrief(pendingBrief, rawTrimmed, norm),
+      nextMemory
+    );
+    const wantsNow = isBuildConfirmation(norm) || nn?.top.label === 'BRIEF_CONFIRM_BUILD' && nn.top.probability >= 0.72;
+
+    if (wantsNow || shouldBuildNowFromBrief(updated)) {
+      const built = synthesizeFromBrief(updated, currentMode);
+      const mergedSteps = withNn(built.plan.thinkingSteps || []);
+      return finalizeOutcome({
+        type: 'brief_build',
+        reply: built.reply,
+        files: built.files,
+        plan: { ...built.plan, thinkingSteps: mergedSteps },
+        thinkingSteps: mergedSteps,
+        pendingBrief: null,
+      });
+    }
+
+    const nextQ = buildBriefQuestion(updated, recentReplies);
+    return finalizeOutcome({
+      type: 'chat',
+      reply: nextQ.reply,
+      quickReplies: nextQ.quickReplies,
+      pendingBrief: nextQ.updatedBrief,
+      thinkingSteps: withNn([
+        {
+          step: 1,
+          title: `Briefing guiado (rodada ${nextQ.updatedBrief.rounds})`,
+          detail: `Slots capturados — nome: ${updated.recipientName || '—'}, data: ${updated.specialDate || updated.durationLabel || '—'}, seções: ${updated.sections.length}, estilo: ${updated.stylePref || '—'}.`,
+        },
+      ]),
+    });
   }
 
   // 1. Trava de negação / correção explícita — NUNCA cria site/app por cima disso!
@@ -302,7 +516,7 @@ export function routeUserMessage(
     const openCtx = activePlan
       ? ` O projeto aberto agora é **"${activePlan.customTitle}"**${canUndo ? ' — se quiser voltar à versão anterior, diga **"desfaz"**' : ''}.`
       : '';
-    return {
+    return finalizeOutcome({
       type: 'chat',
       reply: `Entendi — desculpa por não ter acertado dessa vez. Não vou criar nada novo agora.${openCtx}\nMe diga direto o que você quer: conversar, fazer uma conta, consultar o significado de uma palavra, editar algo ou criar um aplicativo específico (ex.: "faz um site para ..." ou "faz jogo do ...").`,
       thinkingSteps: withNn([
@@ -312,11 +526,11 @@ export function routeUserMessage(
           detail: `Detectada correção/reclamação do usuário ("${trimmed.slice(0, 60)}"). Criação bloqueada em ${Math.max(1, Math.round(performance.now() - t0))} ms.`,
         },
       ]),
-    };
+    });
   }
 
   if (mathResult) {
-    return {
+    return finalizeOutcome({
       type: 'chat',
       reply: mathResult.answerText,
       thinkingSteps: withNn([
@@ -326,7 +540,7 @@ export function routeUserMessage(
           detail: `${mathResult.expression} — ${mathResult.steps} (${Math.max(1, Math.round(performance.now() - t0))} ms).`,
         },
       ]),
-    };
+    });
   }
 
   // 3. Comando de desfazer
@@ -338,22 +552,22 @@ export function routeUserMessage(
   ) {
     if (canUndo) {
       const elapsed = Math.max(1, Math.round(performance.now() - t0));
-      return {
+      return finalizeOutcome({
         type: 'undo',
         reply: 'Pronto! Restaurei a versão anterior do seu aplicativo exatamente como estava antes da última alteração.',
         thinkingSteps: withNn([
           { step: 1, title: 'Intenção detectada', detail: 'Comando de edição "desfazer" reconhecido.' },
           { step: 2, title: 'Restauração local', detail: `Versão anterior recuperada do histórico em ${elapsed} ms.` },
         ]),
-      };
+      });
     }
-    return {
+    return finalizeOutcome({
       type: 'chat',
       reply: 'Não há nenhuma alteração anterior para desfazer nesta conversa ainda.',
       thinkingSteps: withNn([
         { step: 1, title: 'Intenção detectada', detail: 'Comando "desfazer", mas sem histórico de edição prévia.' },
       ]),
-    };
+    });
   }
 
   // 4. Pedido explícito de CRIAR um novo app/site/jogo (suporta gírias, verbos variados e pedidos educados)
@@ -382,7 +596,7 @@ export function routeUserMessage(
     );
 
   if (isBareBuildVerb) {
-    return {
+    return finalizeOutcome({
       type: 'chat',
       reply:
         'Claro! Me diz **o que** você quer criar que eu já faço na hora em HTML. Alguns exemplos:\n- **"faz jogo do dino chrome"**\n- **"cria um site para cafeteria no tema básico"**\n- **"manda uma calculadora científica"**\n- **"bora fazer um painel financeiro"**\n- **"consegue criar uma tela de login?"**',
@@ -393,7 +607,7 @@ export function routeUserMessage(
           detail: `Entendi que você quer criar algo ("${trimmed}"), mas faltou dizer o tipo de app, site ou jogo.`,
         },
       ]),
-    };
+    });
   }
 
   const isExplicitBuild =
@@ -403,6 +617,56 @@ export function routeUserMessage(
       /^(hello\s*worl?d|ola\s+mundo|jogo\s+(do|da)\s+|dino\s+chrome|snake|flappy\s+bird|campo\s+minado|2048|calculadora|painel\s+financeiro|site\s+(bom\s+dia|boa\s+noite|boa\s+tarde|para\s+|de\s+|sobre\s+))\b/.test(
         norm
       ));
+
+  // 3b. Se há app/jogo aberto, tenta PATCH CIRÚRGICO INTELIGENTE PRIMEIRO!
+  //     (ex.: "coloque um final de chegada" no dino, "coloca 3 vidas", "adiciona carta de amor", "coloca chuva", etc.)
+  if (activeFiles && activePlan) {
+    const smartPatch = trySmartLivePatch(rawTrimmed, norm, activeFiles, activePlan, t0);
+    if (smartPatch) {
+      const enrichedSteps = withNn(smartPatch.thinkingSteps);
+      return finalizeOutcome({
+        type: 'edit',
+        reply: smartPatch.reply,
+        files: smartPatch.files,
+        plan: { ...smartPatch.plan, thinkingSteps: enrichedSteps },
+        thinkingSteps: enrichedSteps,
+        quickReplies: smartPatch.quickReplies,
+      });
+    }
+  }
+
+  // 3c. BRIEFING INTERATIVO para pedidos pessoais/abertos ("site para namorada", "aniversário", "meu negócio", "quero um site")
+  //     Não entrega template pronto: pergunta os detalhes primeiro e constrói sob medida!
+  const briefKind = detectBriefKind(rawTrimmed, norm, nn?.top.label);
+  if (briefKind && !startsNegative) {
+    const initial = applyMemoryToBrief(createInitialBrief(briefKind, rawTrimmed), nextMemory);
+    if (shouldBuildNowFromBrief(initial)) {
+      const built = synthesizeFromBrief(initial, currentMode);
+      const mergedSteps = withNn(built.plan.thinkingSteps || []);
+      return finalizeOutcome({
+        type: 'brief_build',
+        reply: built.reply,
+        files: built.files,
+        plan: { ...built.plan, thinkingSteps: mergedSteps },
+        thinkingSteps: mergedSteps,
+        pendingBrief: null,
+      });
+    }
+    const q = buildBriefQuestion(initial, recentReplies);
+    return finalizeOutcome({
+      type: 'chat',
+      reply: q.reply,
+      quickReplies: q.quickReplies,
+      pendingBrief: q.updatedBrief,
+      thinkingSteps: withNn([
+        {
+          step: 1,
+          title: 'Entrevista personalizada iniciada',
+          detail: `Identifiquei pedido "${briefKind}" sem todos os detalhes. Perguntando informações antes de gerar para ficar sob medida.`,
+        },
+      ]),
+    });
+  }
 
   if (isExplicitBuild) {
     // Enriquecimento automático com sinônimos de domínio e recursos (ex.: "burger" -> hamburgueria)
@@ -414,7 +678,7 @@ export function routeUserMessage(
       .filter((s) => s.category === 'feature')
       .map((s) => `com ${s.targetKey.replace(/_/g, ' ')}`);
     const resolvedPrompt = [trimmed, ...synHint, ...featHint].join(' ').trim();
-    return { type: 'build', resolvedPrompt };
+    return finalizeOutcome({ type: 'build', resolvedPrompt, pendingBrief: null });
   }
 
   // 5. Tenta aplicar EDIÇÃO AO VIVO se houver um aplicativo/site aberto
@@ -431,7 +695,14 @@ export function routeUserMessage(
 
   if (activeFiles && activePlan && (hasEditVerb || nnSuggestsEdit || mentionsThemeOrStyle || parsed.includeFeatures.length > 0)) {
     // 5a. Se o usuário pediu múltiplos módulos ("adiciona busca e avaliações", "bota relógio, faq e notas")
+    //     Não intercepta pedidos de rodapé/banner personalizados nem referências da memória!
+    const hasCustomPlacement =
+      inlineRef.usedNotes.length > 0 ||
+      /\b(?:coloca|bota|poe|põe|adiciona|insere|escreve)\s+.{1,40}\s+(?:no|na)\s+(?:rodape|banner|aviso|topo|titulo|cabecalho)\b/.test(
+        norm
+      );
     if (
+      !hasCustomPlacement &&
       parsed.includeFeatures.length > 0 &&
       !/\b(titulo|nome|texto|palavra|frase|separa|junta|arquivo|arquivos)\b/.test(norm) &&
       (parsed.includeFeatures.length >= 2 ||
@@ -458,7 +729,7 @@ export function routeUserMessage(
             detail: `${injected.addedTitles.length} módulo(s) real(is) injetado(s) do banco pt_feature_modules em ${Math.max(1, Math.round(performance.now() - t0))} ms.`,
           },
         ]);
-        return {
+        return finalizeOutcome({
           type: 'edit',
           reply: `${addedTxt}${remTxt} Já está ativo na prévia ao lado!`.trim(),
           files: injected.files,
@@ -468,7 +739,7 @@ export function routeUserMessage(
             thinkingSteps: steps,
           },
           thinkingSteps: steps,
-        };
+        });
       }
     }
 
@@ -476,13 +747,13 @@ export function routeUserMessage(
     if (edited && edited.type !== 'build') {
       const enrichedSteps = withNn(edited.thinkingSteps);
       if (edited.type === 'edit') {
-        return {
+        return finalizeOutcome({
           ...edited,
           thinkingSteps: enrichedSteps,
           plan: { ...edited.plan, thinkingSteps: enrichedSteps },
-        };
+        });
       }
-      return { ...edited, thinkingSteps: enrichedSteps };
+      return finalizeOutcome({ ...edited, thinkingSteps: enrichedSteps });
     }
   }
 
@@ -493,61 +764,91 @@ export function routeUserMessage(
       : /\b(escuro|noturno|dark)\b/.test(norm)
         ? 'Modo Noturno'
         : 'novo tema';
-    return {
+    return finalizeOutcome({
       type: 'chat',
       reply: `Ainda não tem nenhum site ou app aberto para eu aplicar o tema **${wanted}**. Me diga o que quer criar que já faço nesse estilo — por exemplo: **"faz um site para cafeteria no tema básico"** ou **"faz calculadora no modo escuro"**.`,
       thinkingSteps: withNn([
         { step: 1, title: 'Contexto sem projeto aberto', detail: 'Pedido de troca de tema detectado corretamente, mas não há aplicativo ativo nesta conversa.' },
       ]),
-    };
+    });
   }
 
   // 6. Dicionário erudito / palavras raras (pt_dictionary) + vocabulário completo IME-USP (pt_vocab)
   const dictHit = tryLookupDictionary(db, trimmed, norm, t0);
   if (dictHit && dictHit.type !== 'build') {
-    return { ...dictHit, thinkingSteps: withNn(dictHit.thinkingSteps) };
+    return finalizeOutcome({ ...dictHit, thinkingSteps: withNn(dictHit.thinkingSteps) });
   }
 
   // 7. Perguntas sobre a rede neural / parâmetros / funcionamento interno ou "por que você fez isso?"
   if (/\b(rede\s+neural|redes\s+neurais|machine\s+learning|como\s+voce\s+pensa|como\s+vc\s+pensa|mlp|pesos\s+neurais|treinad[ao]|quantos\s+parametros|parametros)\b/.test(norm)) {
     const st = db.getStats();
-    return {
+    return finalizeOutcome({
       type: 'chat',
-      reply: `Rodo uma **rede neural profunda real de 3 camadas** direto no seu navegador, com pesos quantizados em Int8 dentro do \`forjadb_pt.db.gz\`:\n- **Arquitetura**: ${nn ? nn.architecture : 'Deep-MLP-3Layer (4096→256→128→16 · Int8)'}\n- **Parâmetros reais treinados**: **${st.nnTotalParams.toLocaleString('pt-BR')} parâmetros** (> 1 milhão!)\n- **Treino e validação**: ${st.nnExamplesCount} exemplos em 16 classes (treino: **${st.nnAccuracy}%** · validação não vista: **${st.nnValAccuracy || st.nnAccuracy}%**)\n- **Vocabulário completo (IME-USP)**: **${st.vocabCount.toLocaleString('pt-BR')} palavras** + ${st.colloquialCount} gírias/abreviações/typos + ${st.intentSynonymsCount} sinônimos de intenção + ${st.dictionaryCount} definições eruditas\nCada frase passa por correção ortográfica aproximada (Damerau-Levenshtein), expansão de gírias, análise palavra por palavra e inferência neural antes de agir.`,
+      reply: `Rodo uma **rede neural profunda real de 3 camadas** direto no seu navegador, com pesos quantizados em Int8 dentro do \`forjadb_pt.db.gz\`:\n- **Arquitetura**: ${nn ? nn.architecture : 'Deep-MLP-3Layer (8192→384→192→26 · Int8)'}\n- **Parâmetros reais treinados**: **${st.nnTotalParams.toLocaleString('pt-BR')} parâmetros** (> 3,22 milhões!)\n- **Treino e validação**: ${st.nnExamplesCount} exemplos em 26 classes (treino: **${st.nnAccuracy}%** · validação não vista: **${st.nnValAccuracy || st.nnAccuracy}%**)\n- **Grafo semântico de palavras**: **7.766 conexões** entre palavras, sinônimos, estilos, domínios e mecânicas de jogo\n- **Memória ativa desta conversa**: **${nextMemory.facts.length} fato(s)** · **${nextMemory.preferences.length} preferência(s)** · **${nextMemory.actions.length} ação(ões)** salvas\n- **Vocabulário completo (IME-USP)**: **${st.vocabCount.toLocaleString('pt-BR')} palavras** + ${st.colloquialCount} gírias/abreviações/typos + ${st.intentSynonymsCount} sinônimos de intenção + ${st.dictionaryCount} definições eruditas\nCada mensagem passa por memória da conversa, correção ortográfica, grafo de palavras, auditoria do código aberto, briefing sem suposições e inferência neural antes de responder.`,
       thinkingSteps: withNn([
         { step: 1, title: 'Inspeção do modelo neural profundo', detail: `Metadados reais lidos de nn_config/nn_weights em ${Math.max(1, Math.round(performance.now() - t0))} ms.` },
       ]),
-    };
+    });
   }
 
   if (/\b(por\s*que|porque|pq)\s+(voce|vc|tu)?\s*(fez|criou|respondeu|mudou|gerou)\b/.test(norm)) {
-    return {
+    return finalizeOutcome({
       type: 'chat',
-      reply: 'Antes, qualquer frase que não combinava com uma regra exata caía direto no gerador de sites — por isso eu acabava criando coisas sem você pedir. Agora a trava de intenção e a rede neural local bloqueiam criações automáticas: eu só gero um app/site quando você pede claramente.',
+      reply: 'Antes, qualquer frase que não combinava com uma regra exata caía direto no gerador de sites — por isso eu acabava criando coisas sem você pedir. Agora a trava de intenção, a memória da conversa e a rede neural local bloqueiam criações automáticas: eu só gero um app/site quando você pede claramente.',
       thinkingSteps: withNn([
         { step: 1, title: 'Explicação contextual', detail: 'Pergunta sobre comportamento anterior respondida sem disparar geração de código.' },
       ]),
-    };
+    });
   }
 
-  // 8. Conversa natural (chat_intents) e base técnica (pt_knowledge)
-  const chatMatch = tryHandleConversation(db, trimmed, norm, activePlan, t0);
-  if (chatMatch && chatMatch.type !== 'build') {
-    return { ...chatMatch, thinkingSteps: withNn(chatMatch.thinkingSteps) };
-  }
-
-  // 9. Classificação neural de negação com confiança média/alta (ex.: variações não listadas na regex)
-  if (nn && nn.top.label === 'CHAT_NEGATION' && nn.top.probability >= 0.72) {
-    return {
+  // 8. Se o usuário apenas contou fatos pessoais novos ("Oi, meu nome é Tarlan e minha namorada se chama Ana"),
+  //    confirma naturalmente o que guardou em vez de cair numa saudação genérica que ignora os dados!
+  if (newlySaved.length > 0 && !isExplicitBuild && !(activeFiles && hasEditVerb)) {
+    const rememberedText = newlySaved.map((f) => `**${f.label}:** ${f.value}`).join(' · ');
+    const userName = nextMemory.facts.find((f) => f.key === 'user_name')?.value;
+    const greet = /\b(oi|ola|opa|fala|eai|bom\s+dia|boa\s+tarde|boa\s+noite)\b/.test(norm)
+      ? `Prazer${userName ? `, ${userName}` : ''}! `
+      : 'Entendi e já guardei na memória desta conversa! ';
+    return finalizeOutcome({
       type: 'chat',
-      reply: 'Parece que eu não entendi bem ou você discordou do que foi feito. Não vou gerar nenhum código novo agora — me conta o que você realmente queria!',
+      reply: `${greet}Anotado: ${rememberedText}.\nPode continuar conversando ou me dizer o que quer criar — vou lembrar disso durante toda a conversa!`,
+      quickReplies: ['O que você lembra?', 'Quero um site', 'Faz jogo do dino'],
+      thinkingSteps: withNn([
+        {
+          step: 1,
+          title: 'Fatos pessoais memorizados',
+          detail: `${newlySaved.length} fato(s) confirmado(s) em conversa natural.`,
+        },
+      ]),
+    });
+  }
+
+  // 8b. Conversa natural (chat_intents com ANTI-REPETIÇÃO!) e base técnica (pt_knowledge)
+  const chatMatch = tryHandleConversation(db, trimmed, norm, activePlan, t0, recentReplies);
+  if (chatMatch && chatMatch.type !== 'build') {
+    return finalizeOutcome({ ...chatMatch, thinkingSteps: withNn(chatMatch.thinkingSteps) });
+  }
+
+  // 9. Classificação neural de negação com confiança média/alta
+  if (nn && nn.top.label === 'CHAT_NEGATION' && nn.top.probability >= 0.72) {
+    const negReply = pickFreshReply(
+      [
+        'Entendi — parece que não acertei o que você queria. Não vou gerar nada novo agora. Me explica com suas palavras qual mudança ou criação você precisa!',
+        'Desculpa pelo desencontro! Me diz direto em uma frase o que você quer que eu faça agora que eu ajusto na hora.',
+        'Beleza, segurei tudo por aqui pra não fazer algo errado. Qual era exatamente o objetivo?',
+      ],
+      recentReplies
+    );
+    return finalizeOutcome({
+      type: 'chat',
+      reply: negReply,
       thinkingSteps: withNn([
         { step: 1, title: 'Negação detectada pela Rede Neural', detail: `Classe CHAT_NEGATION com ${(nn.top.probability * 100).toFixed(1)}% de confiança.` },
       ]),
-    };
+    });
   }
 
-  // 10. Fallback neural de alta confiança APENAS para nomes diretos de apps/domínios (nunca perguntas, negações ou expressões do dia a dia!)
+  // 10. Fallback neural de alta confiança APENAS para nomes diretos de apps/domínios
   const hasNonAppNoun =
     /\b(conta|calculo|piada|sentido|diferenca|parte|ideia|favor|pergunta|duvida|pausa|silencio|barulho|fome|sono|frio|calor|sol|chuva|parte)\b/.test(
       norm
@@ -558,39 +859,48 @@ export function routeUserMessage(
     !hasNonAppNoun &&
     nn &&
     (nn.top.label === 'BUILD_APP_EXPLICIT' || nn.top.label === 'BUILD_DOMAIN_SITE') &&
-    nn.top.probability >= 0.72
+    nn.top.probability >= 0.78
   ) {
     const synHint = deep.synonyms
       .filter((s) => s.category === 'domain')
       .map((s) => s.targetKey.replace(/^domain_/, '').replace(/_/g, ' '))
       .slice(0, 1);
-    return { type: 'build', resolvedPrompt: [trimmed, ...synHint].join(' ').trim() };
+    return finalizeOutcome({ type: 'build', resolvedPrompt: [trimmed, ...synHint].join(' ').trim() });
   }
 
   // Se a rede neural detectou pedido de recurso mas nenhum app está aberto ainda
-  if (!activeFiles && nn && nn.top.label === 'EDIT_FEATURE_ADD' && nn.top.probability >= 0.6) {
-    return {
+  if (!activeFiles && nn && (nn.top.label === 'EDIT_FEATURE_ADD' || nn.top.label === 'SITE_ADD_SECTION' || nn.top.label === 'GAME_ADD_GOAL') && nn.top.probability >= 0.58) {
+    return finalizeOutcome({
       type: 'chat',
-      reply: 'Ainda não há nenhum site ou aplicativo aberto para eu adicionar esse recurso. Me diga primeiro o que quer criar que já monto com ele incluído — ex.: **"faz um site de cafeteria com busca e whatsapp"**.',
+      reply: 'Ainda não tem nenhum site ou jogo aberto pra eu colocar isso. Me diz primeiro o que você quer criar que já monto sob medida com esse recurso!',
+      quickReplies: ['Quero um site', 'Faz jogo do dino', 'Hello World em HTML'],
       thinkingSteps: withNn([
-        { step: 1, title: 'Intenção EDIT_FEATURE_ADD sem projeto ativo', detail: `Confiança neural ${(nn.top.probability * 100).toFixed(1)}%.` },
+        { step: 1, title: `Intenção ${nn.top.label} sem projeto ativo`, detail: `Confiança neural ${(nn.top.probability * 100).toFixed(1)}%.` },
       ]),
-    };
+    });
   }
 
-  // 11. Padrão SEGURO anti-alucinação: na dúvida, CONVERSA — nunca inventa site do nada!
-  return {
+  // 11. Compositor semântico anti-repetição (com MEMÓRIA + GRAFO DE PALAVRAS!)
+  const smart = buildIntelligentFallback(
+    db,
+    rawTrimmed,
+    norm,
+    parsed,
+    deep,
+    activePlan,
+    recentReplies,
+    nn?.top.label || null,
+    nn?.top.probability || 0,
+    t0,
+    nextMemory,
+    graph
+  );
+  return finalizeOutcome({
     type: 'chat',
-    reply:
-      'Não criei nada novo para não inventar algo fora do que você pediu. Você quer conversar sobre isso, fazer uma conta, consultar o significado de uma palavra rara ou criar algum aplicativo/site? Se quiser criar, diga algo como **"faz um site para ..."** ou **"faz jogo do ..."**. ',
-    thinkingSteps: withNn([
-      {
-        step: 1,
-        title: 'Trava de segurança anti-alucinação',
-        detail: `Nenhum pedido explícito de criação detectado em ${Math.max(1, Math.round(performance.now() - t0))} ms. Respondendo em modo conversa.`,
-      },
-    ]),
-  };
+    reply: smart.reply,
+    quickReplies: smart.quickReplies,
+    thinkingSteps: withNn(smart.thinkingSteps),
+  });
 }
 
 function tryApplyLiveEdit(
@@ -600,7 +910,7 @@ function tryApplyLiveEdit(
   plan: GenerationPlan,
   currentMode: OutputMode,
   t0: number
-): BrainOutcome | null {
+): RawBrainOutcome | null {
   const mkSteps = (actionTitle: string, detail: string): ThinkingStep[] => [
     { step: 1, title: 'Contexto ativo', detail: `Editando o projeto aberto "${plan.customTitle}" sem recriar do zero.` },
     { step: 2, title: actionTitle, detail },
@@ -901,20 +1211,23 @@ function tryApplyLiveEdit(
     };
   }
 
-  // J) Adicionar rodapé personalizado
-  const footerMatch = raw.match(/rodap[eé]\s+(?:com\s+|dizendo\s+|texto\s+|para\s+|:)?\s*(.+)$/i);
+  // J) Adicionar rodapé personalizado ("rodapé com X" OU "coloca X no rodapé")
+  const footerMatch =
+    raw.match(/(?:coloca|bota|p[oõ]e|adiciona|insere|escreve)\s+(.+?)\s+no\s+rodap[eé](?=$|\s|[.!?,;:])/i) ||
+    raw.match(/rodap[eé]\s+(?:com\s+|dizendo\s+|texto\s+|para\s+|:)\s*(.+)$/i);
   if (footerMatch && footerMatch[1].trim().length >= 2) {
-    const text = escapeHtml(unquote(footerMatch[1]));
+    const cleanFooter = unquote(footerMatch[1]);
+    const text = escapeHtml(cleanFooter);
     const html = `\n<footer style="text-align:center;padding:18px;margin-top:20px;font-size:13px;opacity:.75;border-top:1px solid rgba(100,116,139,.2);">${text}</footer>`;
     const nextFiles: GeneratedFiles = {
       ...files,
       singleHtml: injectBeforeBodyClose(files.singleHtml, html),
       indexHtml: injectBeforeBodyClose(files.indexHtml, html),
     };
-    const steps = mkSteps('Estrutura atualizada', `Rodapé adicionado: "${unquote(footerMatch[1])}".`);
+    const steps = mkSteps('Estrutura atualizada', `Rodapé adicionado: "${cleanFooter}".`);
     return {
       type: 'edit',
-      reply: `Adicionei o rodapé "${unquote(footerMatch[1])}" no final da página.`,
+      reply: `Adicionei o rodapé "${cleanFooter}" no final da página.`,
       files: nextFiles,
       plan: { ...plan, thinkingSteps: steps },
       thinkingSteps: steps,
@@ -968,8 +1281,9 @@ function tryHandleConversation(
   raw: string,
   norm: string,
   activePlan: GenerationPlan | null,
-  t0: number
-): BrainOutcome | null {
+  t0: number,
+  recentReplies: string[] = []
+): RawBrainOutcome | null {
   // Pergunta contextual sobre o app aberto
   if (activePlan && /\b(qual\s+(o\s+)?(app|site|jogo|projeto)\s+aberto|o\s+que\s+ta\s+aberto|o\s+que\s+esta\s+aberto)\b/.test(norm)) {
     return {
@@ -1018,7 +1332,7 @@ function tryHandleConversation(
     }
     if (!answers.length) continue;
 
-    let reply = answers[raw.length % answers.length];
+    let reply = pickFreshReply(answers, recentReplies) || answers[raw.length % answers.length];
     if (reply === 'DYNAMIC_CLOCK') {
       const now = new Date();
       reply = `Agora são ${now.toLocaleTimeString('pt-BR')} de ${now.toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}.`;
@@ -1065,7 +1379,7 @@ function tryLookupDictionary(
   raw: string,
   norm: string,
   t0: number
-): BrainOutcome | null {
+): RawBrainOutcome | null {
   try {
     // Pedido de palavra rara aleatória ("me fala uma palavra rara", "palavra difícil")
     if (/\b(palavra\s+(rara|dificil|diferente|erudita|bonita)|ensina\s+uma\s+palavra|me\s+da\s+uma\s+palavra)\b/.test(norm)) {

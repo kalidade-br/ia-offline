@@ -789,8 +789,120 @@ async function main() {
   }
   insComp.free();
 
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 1M+')");
-  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v4-deep-1m')");
+  // Grafo semântico real conectando palavras, intenções, domínios, recursos e sinônimos!
+  db.run(`
+    CREATE TABLE IF NOT EXISTS word_connections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      src_word TEXT NOT NULL,
+      dst_word TEXT NOT NULL,
+      rel_type TEXT NOT NULL,
+      weight REAL NOT NULL,
+      UNIQUE(src_word, dst_word, rel_type)
+    );
+    CREATE INDEX IF NOT EXISTS idx_wc_src ON word_connections(src_word);
+    CREATE INDEX IF NOT EXISTS idx_wc_dst ON word_connections(dst_word);
+  `);
+
+  const insWc = db.prepare(
+    'INSERT OR IGNORE INTO word_connections (src_word, dst_word, rel_type, weight) VALUES (?, ?, ?, ?)'
+  );
+  const addEdge = (a, b, rel, w) => {
+    const na = normalizeWord(String(a || '')).replace(/[^a-z0-9_]/g, '');
+    const nb = normalizeWord(String(b || '')).replace(/[^a-z0-9_]/g, '');
+    if (na.length >= 2 && nb.length >= 2 && na !== nb) {
+      insWc.run([na, nb, rel, w]);
+    }
+  };
+
+  // Conexões de sinônimos e gírias
+  for (const [slang, exp] of PT_COLLOQUIAL_MAP) {
+    const first = String(exp).split(/\s+/)[0];
+    addEdge(slang, first, 'giria_para', 1.0);
+    addEdge(first, slang, 'variante_giria', 0.7);
+  }
+  for (const syn of PT_INTENT_SYNONYMS) {
+    const s = syn[0];
+    const t = syn[1];
+    addEdge(s, t, `sinonimo_${syn[2] || 'geral'}`, 0.95);
+    addEdge(t, s, 'sinonimo_reverso', 0.8);
+  }
+  // Conexões semânticas palavra -> lema / papel / efeito
+  for (const row of PT_WORD_SEMANTICS) {
+    const w = row[0];
+    const lemma = row[1];
+    const role = row[3];
+    const eff = row[5];
+    if (lemma && lemma !== w) addEdge(w, lemma, 'lema', 0.95);
+    if (role) addEdge(w, role.toLowerCase(), 'papel', 0.7);
+    if (eff && eff !== 'none') addEdge(w, eff.replace(/[:]/g, '_'), 'efeito', 0.9);
+  }
+  // Co-ocorrência em frases de autocomplete e n-gramas
+  for (const [prev, next, w] of NGRAM_TRANSITIONS) {
+    addEdge(prev, next, 'transicao', Math.min(1, Number(w || 1) / 10));
+  }
+  // Conexões de domínios e blueprints (palavras-chave co-ocorrentes no mesmo conceito)
+  const connectKeywordCluster = (keywordsStr, targetKey, rel) => {
+    const toks = Array.from(new Set(normalizeWord(keywordsStr).split(/[^a-z0-9]+/).filter((t) => t.length >= 3)));
+    for (const tok of toks.slice(0, 14)) {
+      addEdge(tok, targetKey, rel, 0.88);
+    }
+    for (let i = 0; i < Math.min(toks.length, 8); i++) {
+      for (let j = i + 1; j < Math.min(toks.length, 8); j++) {
+        addEdge(toks[i], toks[j], 'conceito_irmao', 0.62);
+        addEdge(toks[j], toks[i], 'conceito_irmao', 0.62);
+      }
+    }
+  };
+  for (const d of [...SITE_DOMAINS, ...EXTRA_SITE_DOMAINS]) {
+    connectKeywordCluster(d.keywords || '', `domain_${d.domain_key}`, 'dominio');
+  }
+  for (const bp of [...GAME_BLUEPRINTS, ...APP_BLUEPRINTS, ...EXTRA_BLUEPRINTS]) {
+    connectKeywordCluster(bp.keywords || '', `bp_${bp.blueprint_id}`, 'blueprint');
+  }
+  for (const fm of PT_FEATURE_MODULES) {
+    connectKeywordCluster(String(fm.keywords || '').replace(/\|/g, ' '), `feat_${fm.feature_key}`, 'recurso');
+  }
+  // Conexões do dicionário erudito -> sinônimos
+  for (const entry of RARE_PT_DICTIONARY) {
+    const word = entry[0];
+    const syns = String(entry[2] || '').split(/[,;]/).map((s) => s.trim()).filter(Boolean);
+    for (const sy of syns) {
+      addEdge(word, sy, 'sinonimo_erudito', 0.92);
+      addEdge(sy, word, 'sinonimo_erudito', 0.82);
+    }
+  }
+  // Conexões de estilos e limpeza ("somente texto", "sem fonte", "sem css", "sem nada")
+  const manualGraph = [
+    ['texto', 'somente', 'strip_texto', 1.0],
+    ['texto', 'puro', 'strip_texto', 1.0],
+    ['fonte', 'padrao', 'strip_fonte', 1.0],
+    ['fonte', 'tipografia', 'estilo', 0.9],
+    ['css', 'estilo', 'strip_css', 1.0],
+    ['css', 'design', 'strip_css', 0.95],
+    ['css', 'html', 'strip_css', 0.9],
+    ['html', 'puro', 'strip_css', 1.0],
+    ['html', 'cru', 'strip_css', 0.95],
+    ['sombra', 'borda', 'estilo_visual', 0.8],
+    ['cor', 'fundo', 'estilo_visual', 0.9],
+    ['cor', 'paleta', 'estilo_visual', 0.95],
+    ['chegada', 'vitoria', 'jogo_meta', 1.0],
+    ['chegada', 'bandeira', 'jogo_meta', 0.95],
+    ['chegada', 'meta', 'jogo_meta', 1.0],
+    ['chegada', 'dino', 'jogo_meta', 0.92],
+    ['chegada', 'confete', 'jogo_meta', 0.88],
+    ['vidas', 'escudo', 'jogo_mecanica', 0.95],
+    ['pausa', 'retomar', 'jogo_mecanica', 0.9],
+    ['rapido', 'dificil', 'jogo_dificuldade', 0.9],
+    ['devagar', 'facil', 'jogo_dificuldade', 0.9],
+  ];
+  for (const [a, b, rel, w] of manualGraph) {
+    addEdge(a, b, rel, w);
+    addEdge(b, a, rel, w * 0.92);
+  }
+  insWc.free();
+
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('model_name', 'Forja-PT Profunda 3.22M+ WordGraph')");
+  db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('db_schema_version', 'v6-wordgraph-3m')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('language', 'pt-BR')");
   db.run("INSERT OR REPLACE INTO model_meta (key, value) VALUES ('built_at', ?)", [new Date().toISOString()]);
 
@@ -822,6 +934,7 @@ async function main() {
     'blueprint_variants',
     'web_reference',
     'component_library',
+    'word_connections',
   ]) {
     counts[t] = db.exec(`SELECT COUNT(*) FROM ${t}`)[0].values[0][0];
   }

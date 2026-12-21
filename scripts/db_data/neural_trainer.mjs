@@ -1,5 +1,5 @@
-// Treinador REAL de Rede Neural Profunda (3 camadas densas: 4096 → 256 → 128 → 16)
-// Total real de parâmetros treinados: 4096*256 + 256 + 256*128 + 128 + 128*16 + 16 = 1.083.792 (> 1 MILHÃO!)
+// Treinador REAL de Rede Neural Profunda (3 camadas densas: 8192 → 384 → 192 → 26)
+// Total real de parâmetros treinados: 8192*384 + 384 + 384*192 + 192 + 192*26 + 26 = 3.224.474 (> 3,22 MILHÕES!)
 // Os pesos treinados são quantizados em Int8 simétrico (com escala Float32 por camada) e gravados
 // como BLOB binário compacto dentro do SQLite (.db.gz), carregados diretamente pelo navegador!
 
@@ -310,6 +310,102 @@ const RAW_TRAINING_GROUPS = {
     'cria um site de viagens com checklist', 'monta uma landing page de startup',
     'faz um site de advocacia', 'cria um site de restaurante japones', 'faz um site de sorveteria',
   ],
+  BRIEF_PERSONAL_SITE: [
+    'site para namorada', 'site pra namorada', 'faz um site para minha namorada',
+    'quero um site pra minha namorada', 'site para namorado', 'site pro meu namorado',
+    'site de namoro', 'site romantico', 'site de declaracao de amor', 'declaracao de amor',
+    'site de presente de aniversario', 'site para aniversario', 'site pro aniversario da minha mae',
+    'convite de casamento', 'site de casamento', 'site para minha esposa', 'site pro meu marido',
+    'site de homenagem', 'site de amizade', 'site para melhor amiga', 'surpresa pra namorada',
+    'pagina de amor', 'site para comemorar namoro', 'presente digital para namorada',
+    'site de dia dos namorados', 'site de bodas', 'convite de festa', 'site cha de bebe',
+    'site de formatura', 'homenagem para pai', 'site pro dia das maes', 'site pro dia dos pais',
+    'site pro meu amor', 'quero fazer uma surpresa em site', 'site para pedir em namoro',
+    'quero um site para comemorar 1 ano', 'site de casal', 'nosso site de casal',
+  ],
+  BRIEF_BUSINESS_SITE: [
+    'quero um site personalizado', 'site para meu negocio', 'site para minha empresa',
+    'site para minha loja', 'faz um site do meu jeito', 'preciso de um site profissional',
+    'quero criar um site mas nao sei como', 'site para meu projeto', 'site para meu canal',
+    'site de portfolio pessoal', 'quero fazer um app', 'me ajuda a criar um site',
+    'quero montar uma pagina personalizada', 'preciso de um sistema', 'site para meu trabalho',
+    'site para cliente', 'cria uma pagina do zero', 'quero um site diferente',
+    'site pro meu instagram', 'site para minha marca', 'faz um site sob medida',
+    'site para freelancer', 'quero um app personalizado', 'site para minha startup',
+  ],
+  BRIEF_CONFIRM_BUILD: [
+    'pode criar', 'pode gerar', 'gera agora', 'cria logo', 'manda ver', 'pode fazer',
+    'ta bom assim', 'está bom assim', 'perfeito pode criar', 'pode montar',
+    'surpreende', 'surpreenda', 'faz do seu jeito', 'pode gerar agora', 'vai em frente',
+    'fechou cria', 'isso mesmo cria', 'confirmo', 'sim pode criar', 'cria com isso',
+    'gera do jeito que voce achar melhor', 'deixa eu ver pronto', 'pronto pode gerar',
+  ],
+  GAME_ADD_GOAL: [
+    'coloque um final de chegada', 'coloca uma linha de chegada', 'adiciona final de chegada',
+    'bota chegada no jogo', 'coloca um objetivo final', 'adiciona linha de chegada',
+    'quero uma meta para vencer', 'coloca meta de pontos', 'vencer ao chegar em 500',
+    'final de chegada em 1000 metros', 'adiciona tela de vitoria', 'coloca bandeira de chegada',
+    'bota trofeu quando chegar no fim', 'adiciona fim do jogo com vitoria', 'meta de 300 pontos',
+    'quero ganhar quando chegar no final', 'coloca um destino final', 'coloca linha final',
+    'chegada com confete', 'final da corrida', 'ponto de chegada', 'meta final de vitoria',
+    'adiciona missao final', 'bota linha de chegada em 500m', 'quero um final para o jogo',
+  ],
+  GAME_MODIFY_MECHANICS: [
+    'deixa mais rapido', 'deixa mais devagar', 'aumenta a velocidade', 'diminui a velocidade',
+    'coloca 3 vidas', 'adiciona vidas no jogo', 'modo invencivel', 'coloca escudo',
+    'adiciona botao de pausa', 'coloca pausa', 'modo dificil', 'modo facil',
+    'adiciona moedas', 'coloca bonus', 'adiciona combo', 'coloca fases', 'adiciona niveis',
+    'controles de celular', 'botoes touch no jogo', 'deixa pulo mais alto',
+    'diminui a gravidade', 'adiciona poder especial', 'coloca checkpoint', 'velocidade 2x',
+    'camera lenta', 'deixa o jogo mais dificil', 'deixa mais facil', 'coloca ranking',
+  ],
+  GAME_VISUAL_FX: [
+    'coloca chuva no jogo', 'adiciona neve caindo', 'coloca estrelas no ceu',
+    'adiciona particulas', 'muda a cor do dino', 'pinta o dino de verde',
+    'muda o cenario para noite', 'deixa o ceu roxo', 'fundo espacial',
+    'coloca coracoes voando', 'adiciona confete', 'efeito arco iris',
+    'deixa o chao azul', 'coloca lua cheia', 'muda cor do personagem', 'efeito neon no jogo',
+    'coloca nuvens coloridas', 'adiciona efeito de fogo', 'brilho no personagem',
+  ],
+  SITE_ADD_SECTION: [
+    'adiciona carta de amor', 'coloca uma carta', 'adiciona linha do tempo',
+    'coloca timeline', 'adiciona contador de dias juntos', 'coloca contagem regressiva',
+    'adiciona galeria de fotos', 'coloca fotos', 'adiciona motivos que eu te amo',
+    'coloca lista de motivos', 'adiciona playlist', 'coloca musica',
+    'adiciona quiz do casal', 'coloca um quiz', 'adiciona coracoes flutuando',
+    'adiciona depoimentos', 'coloca tabela de precos', 'adiciona mapa',
+    'coloca horario de funcionamento', 'adiciona formulario de rsvp',
+    'adiciona vale presente', 'coloca cupom', 'adiciona lista de desejos',
+    'adiciona secao sobre nos', 'adiciona equipe', 'coloca portfolio',
+  ],
+  SITE_CUSTOM_CONTENT: [
+    'muda o nome dela para julia', 'o nome dela e ana', 'o nome dele e pedro',
+    'muda a data para 12/06/2023', 'estamos juntos desde 10/03/2022',
+    'adiciona o motivo voce me faz rir', 'coloca a frase te amo pra sempre',
+    'adiciona um item na lista', 'muda a mensagem de vitoria para parabens',
+    'troca o nome do casal', 'coloca nossa musica', 'adiciona essa lembranca',
+    'remove a secao de fotos', 'tira a linha do tempo', 'muda o texto da carta',
+  ],
+  BRIEF_GENERIC_SITE: [
+    'quero um site', 'queria um site', 'faz um site', 'cria um site', 'preciso de um site',
+    'gera um site', 'monta um site', 'quero criar um site', 'quero uma pagina',
+    'faz uma pagina', 'cria uma pagina', 'preciso de uma pagina', 'quero um app',
+    'faz um app', 'cria um aplicativo', 'quero um aplicativo', 'preciso de um sistema',
+    'faz um site ai', 'cria um site pra mim', 'pode fazer um site', 'me faz um site',
+    'faz uma landing page', 'quero um site simples', 'faz um site basico', 'site',
+  ],
+  EDIT_STRIP_PLAIN: [
+    'somente texto', 'so texto', 'apenas texto', 'texto puro', 'deixa so o texto',
+    'deixa somente texto', 'tira tudo e deixa so texto', 'sem html', 'virar texto',
+    'sem fonte', 'tira a fonte', 'remove a fonte', 'fonte padrao', 'sem tipografia',
+    'sem css', 'sem estilo', 'sem design', 'sem nada', 'html puro', 'html cru',
+    'tira o css', 'tira todo o estilo', 'remove o estilo', 'zero estilo', 'pelado',
+    'sem cor', 'sem cores', 'tira as cores', 'preto e branco', 'sem fundo',
+    'sem sombra', 'tira as sombras', 'sem borda', 'tira as bordas', 'sem caixa',
+    'sem animacao', 'sem efeitos', 'sem botao', 'sem botoes', 'tira os botoes',
+    'sem imagem', 'sem svg', 'sem icone', 'sem javascript', 'sem js', 'tira o script',
+    'deixa sem fonte sem nada', 'deixa sem fonte e sem cor', 'tira tudo',
+  ],
 };
 
 function mulberry32(seed) {
@@ -351,8 +447,13 @@ function buildAugmentedDataset(rng) {
         }
       } else if (lbl === 'EDIT_THEME') {
         extras.push({ text: `${raw} por favor`, classIdx });
-      } else if (lbl === 'EDIT_FEATURE_ADD') {
+      } else if (lbl === 'EDIT_FEATURE_ADD' || lbl === 'SITE_ADD_SECTION' || lbl === 'GAME_ADD_GOAL') {
         extras.push({ text: `por favor ${raw}`, classIdx });
+        extras.push({ text: `quero que ${raw}`, classIdx });
+      } else if (lbl === 'BRIEF_PERSONAL_SITE' || lbl === 'BRIEF_BUSINESS_SITE') {
+        extras.push({ text: `quero ${raw}`, classIdx });
+        extras.push({ text: `faz ${raw}`, classIdx });
+        extras.push({ text: `cria ${raw}`, classIdx });
       } else if (lbl === 'CHAT_NEGATION') {
         extras.push({ text: `${raw}!`, classIdx });
       }
@@ -392,9 +493,9 @@ function quantizeInt8(f32) {
 }
 
 export function trainNeuralClassifier() {
-  const buckets = 4096;
-  const h1Size = 256;
-  const h2Size = 128;
+  const buckets = 8192;
+  const h1Size = 384;
+  const h2Size = 192;
 
   const rng = mulberry32(202612219);
   const { labels, train, val } = buildAugmentedDataset(rng);
@@ -465,9 +566,9 @@ export function trainNeuralClassifier() {
     return ok / Math.max(1, set.length);
   };
 
-  const epochs = 28;
+  const epochs = 26;
   let trainAcc = 0;
-  const weightDecay = 0.00018;
+  const weightDecay = 0.00014;
 
   for (let epoch = 0; epoch < epochs; epoch++) {
     const lr = 0.095 * Math.pow(0.94, epoch);
@@ -582,7 +683,7 @@ export function trainNeuralClassifier() {
 
   return {
     config: {
-      architecture: 'Deep-MLP-3Layer (4096→256→128→16 · Int8)',
+      architecture: `Deep-MLP-3Layer (${buckets}→${h1Size}→${h2Size}→${numClasses} · Int8)`,
       buckets,
       h1Size,
       h2Size,

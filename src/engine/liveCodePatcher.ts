@@ -1,0 +1,961 @@
+import type { GeneratedFiles, GenerationPlan, ThinkingStep } from '../types';
+import { normalizePt } from './sqliteStore';
+
+export interface LivePatchResult {
+  reply: string;
+  files: GeneratedFiles;
+  plan: GenerationPlan;
+  thinkingSteps: ThinkingStep[];
+  quickReplies?: string[];
+}
+
+function escapeHtml(s: string): string {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function injectBeforeBodyClose(html: string, snippet: string): string {
+  if (html.includes('</body>')) return html.replace('</body>', `${snippet}\n</body>`);
+  return `${html}\n${snippet}`;
+}
+
+function applyJsToBoth(files: GeneratedFiles, fn: (js: string) => string): GeneratedFiles {
+  const nextJs = fn(files.scriptJs);
+  const nextSingle = files.singleHtml.replace(
+    /<script>([\s\S]*?)<\/script>\s*<\/body>/i,
+    (_, inner: string) => `<script>\n${fn(inner)}\n  </script>\n</body>`
+  );
+  return { ...files, scriptJs: nextJs, singleHtml: nextSingle };
+}
+
+function applyCssToBoth(files: GeneratedFiles, extraCss: string): GeneratedFiles {
+  const nextCss = `${files.styleCss}\n${extraCss}\n`;
+  const nextSingle = files.singleHtml.replace(
+    /<\/style>/i,
+    `\n${extraCss}\n  </style>`
+  );
+  return { ...files, styleCss: nextCss, singleHtml: nextSingle };
+}
+
+function extractNumber(raw: string, fallback: number, min = 10, max = 99999): number {
+  const m = raw.match(/\b(\d{1,5})\s*(?:m|metros?|pts?|pontos?|seg|segundos?|km|vezes|vidas?|%)?\b/i);
+  if (!m) return fallback;
+  const n = Number(m[1]);
+  if (!Number.isFinite(n) || n < min || n > max) return fallback;
+  return n;
+}
+
+function makeSteps(action: string, detail: string, plan: GenerationPlan, t0: number): ThinkingStep[] {
+  return [
+    { step: 1, title: 'Contexto ativo detectado', detail: `Patch cirúrgico em "${plan.customTitle}" (${plan.blueprintId}).` },
+    { step: 2, title: action, detail },
+    { step: 3, title: 'Sincronização', detail: `Código atualizado em arquivo único + separado em ${Math.max(1, Math.round(performance.now() - t0))} ms.` },
+  ];
+}
+
+function isGamePlan(plan: GenerationPlan): boolean {
+  return /\b(dino|snake|cobrinha|flappy|pong|breakout|space|2048|hangman|forca|mines|campo|memory|memoria|tictactoe|velha|rps|jokenpo)\b/i.test(
+    plan.blueprintId + ' ' + plan.customTitle
+  );
+}
+
+// ---------- GAME PATCHER: FINAL / LINHA DE CHEGADA ----------
+function patchDinoFinishLine(
+  files: GeneratedFiles,
+  goalScore: number,
+  victoryTitle: string
+): GeneratedFiles {
+  const patchScript = (js: string): string => {
+    // Se já existe chegada, apenas atualiza a meta / mensagem!
+    if (js.includes('FORJA_GOAL_SCORE')) {
+      return js
+        .replace(/let\s+FORJA_GOAL_SCORE\s*=\s*\d+;/, `let FORJA_GOAL_SCORE = ${goalScore};`)
+        .replace(/let\s+FORJA_VICTORY_TITLE\s*=\s*[^;]+;/, `let FORJA_VICTORY_TITLE = ${JSON.stringify(victoryTitle)};`);
+    }
+
+    let out = js;
+
+    // 1. Declara variáveis de chegada, modo infinito, confetes e tempo inicial logo após lastMilestone
+    out = out.replace(
+      /let lastMilestone = 0;/,
+      `let lastMilestone = 0;
+  let FORJA_GOAL_SCORE = ${goalScore};
+  let FORJA_VICTORY_TITLE = ${JSON.stringify(victoryTitle)};
+  let forjaEndless = false;
+  let forjaWon = false;
+  let forjaStartTs = Date.now();
+  let forjaConfetti = [];
+  let forjaGoalBar = document.getElementById('forjaGoalBar');
+  let forjaGoalFill = document.getElementById('forjaGoalFill');
+  let forjaGoalText = document.getElementById('forjaGoalText');
+  if (!forjaGoalBar) {
+    const host = canvas.parentElement || document.body;
+    forjaGoalBar = document.createElement('div');
+    forjaGoalBar.id = 'forjaGoalBar';
+    forjaGoalBar.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 12px;margin-bottom:8px;border-radius:10px;border:1px solid rgba(100,116,139,.25);background:rgba(100,116,139,.08);font-size:12px;font-weight:600;';
+    forjaGoalBar.innerHTML = '<span style="white-space:nowrap">🏁 Chegada</span><div style="flex:1;height:10px;border-radius:999px;background:rgba(100,116,139,.22);overflow:hidden;"><div id="forjaGoalFill" style="height:100%;width:0%;background:linear-gradient(90deg,#10b981,#eab308);transition:width .12s;"></div></div><span id="forjaGoalText" style="white-space:nowrap;font-variant-numeric:tabular-nums">0 / ' + FORJA_GOAL_SCORE + '</span>';
+    host.insertBefore(forjaGoalBar, canvas);
+    forjaGoalFill = document.getElementById('forjaGoalFill');
+    forjaGoalText = document.getElementById('forjaGoalText');
+  }
+  function playVictoryFanfare() {
+    if (!soundOn) return;
+    [523.25, 659.25, 783.99, 1046.5].forEach((f, idx) => {
+      setTimeout(() => beep(f, 0.16, 'triangle', 0.08), idx * 110);
+    });
+  }
+  function spawnConfettiBurst() {
+    const colors = ['#f43f5e', '#facc15', '#10b981', '#38bdf8', '#a855f7', '#fb923c'];
+    forjaConfetti = Array.from({ length: 65 }, () => ({
+      x: W * 0.5 + (Math.random() - 0.5) * 260,
+      y: H * 0.35,
+      vx: (Math.random() - 0.5) * 9,
+      vy: -3 - Math.random() * 6,
+      s: 4 + Math.random() * 5,
+      c: colors[Math.floor(Math.random() * colors.length)],
+      r: Math.random() * Math.PI
+    }));
+  }
+  function triggerVictory() {
+    forjaWon = true;
+    running = false;
+    cancelAnimationFrame(rafId);
+    playVictoryFanfare();
+    spawnConfettiBurst();
+    if (score > hiScore) {
+      hiScore = Math.floor(score);
+      if (STORAGE_OK) localStorage.setItem('forja_dino_hi', String(hiScore));
+      hiScoreEl.textContent = pad(hiScore);
+    }
+    const secs = ((Date.now() - forjaStartTs) / 1000).toFixed(1);
+    overlayTitle.textContent = FORJA_VICTORY_TITLE;
+    overlayDesc.textContent = 'Você cruzou a linha de chegada em ' + secs + 's! Pontos: ' + Math.floor(score) + ' · Recorde: ' + hiScore;
+    startBtn.textContent = 'Jogar novamente';
+    let endlessBtn = document.getElementById('forjaEndlessBtn');
+    if (!endlessBtn) {
+      endlessBtn = document.createElement('button');
+      endlessBtn.id = 'forjaEndlessBtn';
+      endlessBtn.type = 'button';
+      endlessBtn.className = 'btn-ctrl';
+      endlessBtn.style.marginTop = '8px';
+      endlessBtn.textContent = 'Continuar no modo infinito';
+      endlessBtn.onclick = () => {
+        forjaEndless = true;
+        forjaWon = false;
+        overlay.classList.add('hidden');
+        running = true;
+        rafId = requestAnimationFrame(step);
+      };
+      overlay.appendChild(endlessBtn);
+    }
+    endlessBtn.style.display = 'inline-block';
+    overlay.classList.remove('hidden');
+    let frames = 0;
+    function animConfetti() {
+      draw();
+      frames++;
+      if (forjaWon && frames < 160) requestAnimationFrame(animConfetti);
+    }
+    requestAnimationFrame(animConfetti);
+  }`
+    );
+
+    // 2. Reseta chegada no initWorld
+    out = out.replace(
+      /lastMilestone = 0;\s*\n\s*speed = 6\.2;/,
+      `lastMilestone = 0;
+    forjaWon = false;
+    forjaEndless = false;
+    forjaStartTs = Date.now();
+    forjaConfetti = [];
+    if (forjaGoalFill) forjaGoalFill.style.width = '0%';
+    if (forjaGoalText) forjaGoalText.textContent = '0 / ' + FORJA_GOAL_SCORE;
+    const eb = document.getElementById('forjaEndlessBtn');
+    if (eb) eb.style.display = 'none';
+    speed = 6.2;`
+    );
+
+    // 3. Desenha arco/faixa quadriculada de CHEGADA no canvas + confetes!
+    out = out.replace(
+      /\/\/ Obstáculos/,
+      `// Linha de chegada quadriculada quando o jogador se aproxima da meta!
+    if (!forjaEndless) {
+      const distRemaining = FORJA_GOAL_SCORE - score;
+      const finishX = dino.x + dino.w * 0.5 + distRemaining * 22;
+      if (finishX < W + 120 && finishX > -80) {
+        const sq = 12;
+        for (let row = 0; row < 12; row++) {
+          for (let col = 0; col < 2; col++) {
+            ctx.fillStyle = (row + col) % 2 === 0 ? '#0f172a' : '#ffffff';
+            ctx.fillRect(finishX + col * sq, GROUND_Y - 144 + row * sq, sq, sq);
+          }
+        }
+        ctx.fillStyle = '#10b981';
+        ctx.fillRect(finishX - 24, GROUND_Y - 172, 74, 26);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText('CHEGADA', finishX + 13, GROUND_Y - 155);
+        ctx.textAlign = 'left';
+      }
+    }
+
+    // Obstáculos`
+    );
+
+    out = out.replace(
+      /ctx\.restore\(\);\s*\n\s*\}\s*\n\s*function step\(\)/,
+      `ctx.restore();
+    // Confetes da vitória
+    if (forjaConfetti.length) {
+      forjaConfetti.forEach(p => {
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.24;
+        p.r += 0.14;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.r);
+        ctx.fillStyle = p.c;
+        ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s * 0.7);
+        ctx.restore();
+      });
+    }
+  }
+
+  function step()`
+    );
+
+    // 4. Atualiza barra de progresso e checa vitória no step()
+    out = out.replace(
+      /curScoreEl\.textContent = pad\(score\);/,
+      `curScoreEl.textContent = pad(score);
+    if (!forjaEndless) {
+      const pct = Math.min(100, (score / FORJA_GOAL_SCORE) * 100);
+      if (forjaGoalFill) forjaGoalFill.style.width = pct.toFixed(1) + '%';
+      if (forjaGoalText) forjaGoalText.textContent = Math.min(Math.floor(score), FORJA_GOAL_SCORE) + ' / ' + FORJA_GOAL_SCORE + ' (' + Math.floor(pct) + '%)';
+      if (score >= FORJA_GOAL_SCORE) { draw(); triggerVictory(); return; }
+    } else if (forjaGoalText) {
+      forjaGoalText.textContent = '∞ Infinito · ' + Math.floor(score);
+    }`
+    );
+
+    // 5. Para de spawnar obstáculos bem em cima da linha de chegada para uma chegada limpa
+    out = out.replace(
+      /spawnObstacle\(\);/,
+      `if (forjaEndless || FORJA_GOAL_SCORE - score > 22) spawnObstacle();`
+    );
+
+    return out;
+  };
+
+  return applyJsToBoth(files, patchScript);
+}
+
+function patchUniversalGoalHud(
+  files: GeneratedFiles,
+  goalScore: number,
+  victoryTitle: string
+): GeneratedFiles {
+  const cleanHtml = (html: string) =>
+    html.replace(/<!-- FORJA_GOAL_HUD_START -->[\s\S]*?<!-- FORJA_GOAL_HUD_END -->/g, '');
+
+  const snippet = `<!-- FORJA_GOAL_HUD_START -->
+<div id="forjaGoalHud" style="position:fixed;top:12px;left:50%;transform:translateX(-50%);z-index:998;display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:999px;background:rgba(15,23,42,.88);color:#fff;font:600 12px system-ui,sans-serif;box-shadow:0 8px 24px rgba(0,0,0,.28);">
+  <span>🏁 Meta: <strong id="forjaGoalTarget">${goalScore}</strong></span>
+  <div style="width:110px;height:8px;border-radius:999px;background:rgba(255,255,255,.22);overflow:hidden;">
+    <div id="forjaGoalProg" style="height:100%;width:0%;background:linear-gradient(90deg,#10b981,#facc15);transition:width .2s;"></div>
+  </div>
+  <span id="forjaGoalPct">0%</span>
+</div>
+<div id="forjaWinModal" style="display:none;position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.62);align-items:center;justify-content:center;padding:16px;">
+  <div style="background:#fff;color:#0f172a;border-radius:20px;padding:28px 24px;max-width:360px;width:100%;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,.35);font-family:system-ui,sans-serif;">
+    <div style="font-size:44px;margin-bottom:8px;">🏆</div>
+    <h2 style="font-size:22px;margin-bottom:8px;">${escapeHtml(victoryTitle)}</h2>
+    <p id="forjaWinDesc" style="opacity:.78;font-size:14px;margin-bottom:18px;">Você alcançou a linha de chegada!</p>
+    <div style="display:flex;gap:8px;justify-content:center;">
+      <button type="button" onclick="location.reload()" style="border:none;border-radius:10px;padding:10px 16px;background:#10b981;color:#fff;font-weight:700;cursor:pointer;">Jogar de novo</button>
+      <button type="button" onclick="document.getElementById('forjaWinModal').style.display='none';window.__forjaEndless=true;" style="border:1px solid #cbd5e1;border-radius:10px;padding:10px 16px;background:#f8fafc;color:#0f172a;font-weight:600;cursor:pointer;">Continuar</button>
+    </div>
+  </div>
+</div>
+<script>(function(){
+  var GOAL=${goalScore}, won=false;
+  var prog=document.getElementById('forjaGoalProg'), pctEl=document.getElementById('forjaGoalPct'), modal=document.getElementById('forjaWinModal');
+  function findScore(){
+    var ids=['curScore','score','scoreEl','pts','points','bestScore'];
+    for(var i=0;i<ids.length;i++){var el=document.getElementById(ids[i]);if(el){var n=parseInt((el.textContent||'').replace(/[^0-9]/g,''),10);if(!isNaN(n))return n;}}
+    return 0;
+  }
+  setInterval(function(){
+    if(won||window.__forjaEndless)return;
+    var s=findScore(), p=Math.min(100, (s/GOAL)*100);
+    if(prog) prog.style.width=p.toFixed(1)+'%';
+    if(pctEl) pctEl.textContent=Math.floor(p)+'%';
+    if(s>=GOAL){
+      won=true;
+      if(modal){document.getElementById('forjaWinDesc').textContent='Você cruzou a linha de chegada com '+s+' pontos!';modal.style.display='flex';}
+      try{var ac=new(window.AudioContext||window.webkitAudioContext)();[523,659,784,1046].forEach(function(f,i){var o=ac.createOscillator(),g=ac.createGain();o.frequency.value=f;g.gain.value=.07;o.connect(g);g.connect(ac.destination);o.start(ac.currentTime+i*.11);o.stop(ac.currentTime+i*.11+.18);});}catch{}
+    }
+  },180);
+})();</script>
+<!-- FORJA_GOAL_HUD_END -->`;
+
+  return {
+    ...files,
+    singleHtml: injectBeforeBodyClose(cleanHtml(files.singleHtml), snippet),
+    indexHtml: injectBeforeBodyClose(cleanHtml(files.indexHtml), snippet),
+  };
+}
+
+// ---------- GAME FX OVERLAY (CHUVA / NEVE / ESTRELAS / CORAÇÕES / CONFETE) ----------
+function patchWeatherOverlay(
+  files: GeneratedFiles,
+  fx: 'rain' | 'snow' | 'stars' | 'hearts' | 'confetti'
+): GeneratedFiles {
+  const clean = (h: string) => h.replace(/<!-- FORJA_FX_START -->[\s\S]*?<!-- FORJA_FX_END -->/g, '');
+  const labelMap = { rain: 'chuva', snow: 'neve', stars: 'estrelas', hearts: 'corações', confetti: 'confete' };
+  const snippet = `<!-- FORJA_FX_START -->
+<canvas id="forjaFxCanvas" aria-hidden="true" style="position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:900;"></canvas>
+<script>(function(){
+  var c=document.getElementById('forjaFxCanvas');if(!c)return;
+  var ctx=c.getContext('2d'),W=c.width=innerWidth,H=c.height=innerHeight,mode=${JSON.stringify(fx)};
+  addEventListener('resize',function(){W=c.width=innerWidth;H=c.height=innerHeight;});
+  var count=mode==='stars'?70:mode==='hearts'?28:mode==='confetti'?55:65;
+  var items=Array.from({length:count},function(){return{x:Math.random()*W,y:Math.random()*H,s:2+Math.random()*5,vy:mode==='rain'?7+Math.random()*6:mode==='hearts'?-(1+Math.random()*2):mode==='stars'?0:1+Math.random()*2.5,vx:mode==='rain'?-1.5:(Math.random()-.5)*1.2,a:Math.random()*Math.PI*2,col:['#f43f5e','#facc15','#38bdf8','#10b981','#a855f7'][Math.floor(Math.random()*5)]};});
+  function draw(){
+    ctx.clearRect(0,0,W,H);
+    items.forEach(function(p){
+      p.x+=p.vx;p.y+=p.vy;p.a+=.05;
+      if(mode==='hearts'&&p.y<-20){p.y=H+20;p.x=Math.random()*W;}
+      if(mode!=='hearts'&&mode!=='stars'&&p.y>H+20){p.y=-20;p.x=Math.random()*W;}
+      if(p.x<0)p.x=W;if(p.x>W)p.x=0;
+      if(mode==='rain'){ctx.strokeStyle='rgba(56,189,248,.55)';ctx.lineWidth=1.4;ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(p.x-3,p.y+12);ctx.stroke();}
+      else if(mode==='snow'){ctx.fillStyle='rgba(255,255,255,.82)';ctx.beginPath();ctx.arc(p.x,p.y,p.s*.7,0,6.28);ctx.fill();}
+      else if(mode==='stars'){ctx.fillStyle='rgba(250,204,21,'+(0.3+0.6*Math.abs(Math.sin(p.a)))+')';ctx.fillRect(p.x,p.y,p.s*.7,p.s*.7);}
+      else if(mode==='hearts'){ctx.fillStyle='rgba(244,63,94,.72)';ctx.font=(14+p.s*2)+'px sans-serif';ctx.fillText('❤',p.x,p.y);}
+      else{ctx.save();ctx.translate(p.x,p.y);ctx.rotate(p.a);ctx.fillStyle=p.col;ctx.fillRect(-p.s/2,-p.s/2,p.s,p.s*.65);ctx.restore();}
+    });
+    requestAnimationFrame(draw);
+  }
+  draw();
+})();</script>
+<!-- FORJA_FX_END -->`;
+  void labelMap;
+  return {
+    ...files,
+    singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+    indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+  };
+}
+
+// ---------- INJEÇÃO DE SEÇÕES INTERATIVAS EM QUALQUER SITE ----------
+function buildSectionSnippet(sectionKey: string, title: string): { id: string; label: string; html: string } | null {
+  if (sectionKey === 'carta') {
+    return {
+      id: 'forjaSecCarta',
+      label: 'Carta especial',
+      html: `
+<section id="forjaSecCarta" style="max-width:860px;margin:20px auto;padding:24px;border-radius:18px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);font-family:system-ui,sans-serif;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+    <h2 style="margin:0;font-size:20px;">Carta especial</h2>
+    <button type="button" onclick="var el=document.getElementById('forjaCartaTxt');el.style.display=el.style.display==='none'?'block':'none';this.textContent=el.style.display==='none'?'Abrir carta':'Fechar carta';" style="padding:8px 14px;border:none;border-radius:10px;background:var(--primary,#e11d48);color:#fff;font-weight:700;cursor:pointer;">Abrir carta</button>
+  </div>
+  <div id="forjaCartaTxt" style="display:none;margin-top:14px;padding:18px;border-radius:12px;background:rgba(100,116,139,.08);line-height:1.8;" contenteditable="true">Clique aqui para escrever sua carta personalizada — fica tudo salvo direto no navegador!</div>
+</section>`,
+    };
+  }
+  if (sectionKey === 'linha_tempo') {
+    return {
+      id: 'forjaSecTimeline',
+      label: 'Linha do tempo',
+      html: `
+<section id="forjaSecTimeline" style="max-width:860px;margin:20px auto;padding:24px;border-radius:18px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);font-family:system-ui,sans-serif;">
+  <h2 style="margin:0 0 12px;font-size:20px;">Linha do tempo</h2>
+  <div id="forjaTlItems" style="border-left:3px solid var(--primary,#e11d48);padding-left:14px;display:flex;flex-direction:column;gap:10px;">
+    <div><strong>O início</strong> — Nosso primeiro momento inesquecível.</div>
+  </div>
+  <form onsubmit="event.preventDefault();var d=this.d.value.trim(),t=this.t.value.trim();if(!d||!t)return;var div=document.createElement('div');div.innerHTML='<strong>'+d.replace(/</g,'&lt;')+'</strong> — '+t.replace(/</g,'&lt;');document.getElementById('forjaTlItems').appendChild(div);this.reset();" style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px;">
+    <input name="d" placeholder="Data" style="width:120px;padding:8px 10px;border-radius:8px;border:1px solid rgba(100,116,139,.3);background:transparent;color:inherit;" />
+    <input name="t" placeholder="O que aconteceu?" style="flex:1;min-width:180px;padding:8px 10px;border-radius:8px;border:1px solid rgba(100,116,139,.3);background:transparent;color:inherit;" />
+    <button type="submit" style="padding:8px 14px;border:none;border-radius:8px;background:var(--primary,#e11d48);color:#fff;font-weight:700;cursor:pointer;">Adicionar</button>
+  </form>
+</section>`,
+    };
+  }
+  if (sectionKey === 'fotos') {
+    return {
+      id: 'forjaSecFotos',
+      label: 'Galeria de fotos',
+      html: `
+<section id="forjaSecFotos" style="max-width:860px;margin:20px auto;padding:24px;border-radius:18px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);font-family:system-ui,sans-serif;">
+  <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+    <h2 style="margin:0;font-size:20px;">Galeria de fotos</h2>
+    <label style="padding:8px 14px;border-radius:10px;background:var(--primary,#2563eb);color:#fff;font-weight:700;cursor:pointer;font-size:13px;">+ Enviar foto<input type="file" accept="image/*" multiple hidden onchange="var g=document.getElementById('forjaGalGrid');Array.from(this.files||[]).slice(0,8).forEach(function(f){var r=new FileReader();r.onload=function(){var im=document.createElement('img');im.src=r.result;im.style.cssText='width:100%;height:170px;object-fit:cover;border-radius:12px;';g.appendChild(im);};r.readAsDataURL(f);});" /></label>
+  </div>
+  <div id="forjaGalGrid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;"></div>
+</section>`,
+    };
+  }
+  if (sectionKey === 'contador') {
+    return {
+      id: 'forjaSecContador',
+      label: 'Contador de dias',
+      html: `
+<section id="forjaSecContador" style="max-width:860px;margin:20px auto;padding:24px;border-radius:18px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);text-align:center;font-family:system-ui,sans-serif;">
+  <h2 style="margin:0 0 10px;font-size:20px;">Contador de tempo — ${escapeHtml(title)}</h2>
+  <p id="forjaDaysOut" style="font-size:26px;font-weight:800;color:var(--primary,#e11d48);margin:8px 0;">0 dias</p>
+  <input id="forjaDaysInp" type="date" value="2024-06-12" style="padding:8px 12px;border-radius:8px;border:1px solid rgba(100,116,139,.3);background:transparent;color:inherit;" />
+  <script>(function(){var i=document.getElementById('forjaDaysInp'),o=document.getElementById('forjaDaysOut');function u(){var d=Math.floor(Math.abs(Date.now()-new Date(i.value+'T00:00:00').getTime())/86400000);o.textContent=d+' dias especiais';}u();i.onchange=u;})();</script>
+</section>`,
+    };
+  }
+  if (sectionKey === 'motivos') {
+    return {
+      id: 'forjaSecMotivos',
+      label: 'Lista de motivos',
+      html: `
+<section id="forjaSecMotivos" style="max-width:860px;margin:20px auto;padding:24px;border-radius:18px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);font-family:system-ui,sans-serif;">
+  <h2 style="margin:0 0 12px;font-size:20px;">Motivos especiais</h2>
+  <div id="forjaMotGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:12px;">
+    <div style="padding:14px;border-radius:12px;background:rgba(100,116,139,.08);">Você transforma qualquer dia comum em especial.</div>
+  </div>
+  <form onsubmit="event.preventDefault();var v=this.m.value.trim();if(!v)return;var d=document.createElement('div');d.style.cssText='padding:14px;border-radius:12px;background:rgba(100,116,139,.08);';d.textContent=v;document.getElementById('forjaMotGrid').appendChild(d);this.reset();" style="display:flex;gap:8px;">
+    <input name="m" placeholder="Escreva mais um motivo..." style="flex:1;padding:8px 10px;border-radius:8px;border:1px solid rgba(100,116,139,.3);background:transparent;color:inherit;" />
+    <button type="submit" style="padding:8px 14px;border:none;border-radius:8px;background:var(--primary,#e11d48);color:#fff;font-weight:700;cursor:pointer;">Adicionar</button>
+  </form>
+</section>`,
+    };
+  }
+  if (sectionKey === 'quiz') {
+    return {
+      id: 'forjaSecQuiz',
+      label: 'Quiz interativo',
+      html: `
+<section id="forjaSecQuiz" style="max-width:860px;margin:20px auto;padding:24px;border-radius:18px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);font-family:system-ui,sans-serif;">
+  <h2 style="margin:0 0 10px;font-size:20px;">Mini Quiz</h2>
+  <p style="margin-bottom:12px;">Qual nota você dá para essa página feita sob medida?</p>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;">
+    <button type="button" onclick="this.parentElement.nextElementSibling.textContent='Boa! Mas dá pra ser ainda melhor ❤'" style="padding:8px 14px;border-radius:10px;border:1px solid rgba(100,116,139,.3);background:transparent;color:inherit;cursor:pointer;">10</button>
+    <button type="button" onclick="this.parentElement.nextElementSibling.textContent='Acertou em cheio! Infinito!'" style="padding:8px 14px;border-radius:10px;border:none;background:var(--primary,#e11d48);color:#fff;font-weight:700;cursor:pointer;">Infinito!</button>
+  </div>
+  <p style="margin-top:10px;font-weight:600;color:var(--primary,#e11d48);"></p>
+</section>`,
+    };
+  }
+  return null;
+}
+
+// ---------- STRIP / SOMENTE TEXTO / SEM FONTE / HTML PURO ----------
+function extractPlainTextFromHtml(html: string): string {
+  const withoutBlocks = html
+    .replace(/<head[\s\S]*?<\/head>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<noscript[\s\S]*?<\/noscript>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const withBreaks = withoutBlocks
+    .replace(/<(br|\/p|\/div|\/h[1-6]|\/li|\/section|\/header|\/footer|\/tr|\/blockquote)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"');
+  const lines = withBreaks
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  const dedup: string[] = [];
+  for (const line of lines) {
+    if (dedup[dedup.length - 1] !== line) dedup.push(line);
+  }
+  return dedup.join('\n') || 'Olá, mundo!';
+}
+
+function stripAllToHtmlBodyOnly(html: string): string {
+  const bodyMatch = html.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+  let inner = bodyMatch ? bodyMatch[1] : html;
+  inner = inner
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+    .replace(/<img[^>]*>/gi, '')
+    .replace(/<canvas[\s\S]*?<\/canvas>/gi, '')
+    .replace(/\s+style="[^"]*"/gi, '')
+    .replace(/\s+style='[^']*'/gi, '')
+    .replace(/\s+class="[^"]*"/gi, '')
+    .replace(/\s+onclick="[^"]*"/gi, '')
+    .replace(/\s+aria-hidden="[^"]*"/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/\n\s*\n\s*\n+/g, '\n\n')
+    .trim();
+  return inner || '<h1>Olá, mundo!</h1>';
+}
+
+function stripFontsFromHtmlAndCss(files: GeneratedFiles): GeneratedFiles {
+  const stripFontsHtml = (h: string) =>
+    h
+      .replace(/<link[^>]*fonts\.(?:googleapis|gstatic)\.com[^>]*>\s*/gi, '')
+      .replace(/@font-face\s*\{[\s\S]*?\}/gi, '')
+      .replace(/@import\s+url\([^)]*fonts[^)]*\)\s*;?/gi, '')
+      .replace(/font-family\s*:[^;}"]+[;]?/gi, '');
+  const stripFontsCss = (c: string) =>
+    c
+      .replace(/@font-face\s*\{[\s\S]*?\}/gi, '')
+      .replace(/@import\s+url\([^)]*fonts[^)]*\)\s*;?/gi, '')
+      .replace(/font-family\s*:[^;}\n]+[;]?/gi, '');
+  return {
+    ...files,
+    singleHtml: stripFontsHtml(files.singleHtml),
+    indexHtml: stripFontsHtml(files.indexHtml),
+    styleCss: stripFontsCss(files.styleCss),
+  };
+}
+
+function tryStripOrPlainPatch(
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  const wantsOnlyText =
+    /\b(somente\s+(?:o\s+)?texto|so\s+(?:o\s+)?texto|apenas\s+(?:o\s+)?texto|texto\s+puro|puro\s+texto|sem\s+html|como\s+texto|virar\s+texto|transforma\s+em\s+texto|deixa\s+so\s+texto|tira\s+tudo.{0,12}texto)\b/.test(
+      norm
+    );
+  const wantsBareHtml =
+    /\b(sem\s+css|sem\s+estilo|sem\s+design|sem\s+nada|html\s+puro|html\s+cru|cru\s+sem|pelado|sem\s+formatacao|sem\s+aparencia|tira\s+o\s+css|tira\s+todo\s+(?:o\s+)?estilo|tira\s+tudo|remove\s+(?:o\s+)?css|remove\s+todo\s+(?:o\s+)?estilo|zero\s+estilo|zero\s+css|sem\s+enfeite\s+nenhum|so\s+html|apenas\s+html|somente\s+html)\b/.test(
+      norm
+    );
+
+  // Caso 1: Somente texto puro (zero estilo, zero tags extras, zero fontes, zero botões)
+  if (wantsOnlyText) {
+    const plain = extractPlainTextFromHtml(files.singleHtml);
+    const esc = escapeHtml(plain);
+    const singleHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapeHtml(plan.customTitle)}</title>\n</head>\n<body>\n${esc
+      .split('\n')
+      .map((l) => l)
+      .join('<br />\n')}\n</body>\n</html>`;
+    const indexHtml = singleHtml;
+    const steps = makeSteps(
+      'Conversão para somente texto',
+      `Removidos CSS, fontes, scripts, botões, ícones, bordas e sombras — restaram ${plain.split('\n').length} linha(s) de texto puro.`,
+      plan,
+      t0
+    );
+    return {
+      reply: `Pronto! Removi todo o visual, fontes, CSS, scripts, bordas e botões de **"${plan.customTitle}"** e deixei **somente o texto puro** (${plain.split('\n').length} linha(s)).\n\nSe quiser voltar ao visual anterior, é só dizer **"desfaz"**!`,
+      files: { singleHtml, indexHtml, styleCss: '', scriptJs: '' },
+      plan: {
+        ...plan,
+        includedModules: ['Somente texto puro'],
+        theme: { id: 'plain', name: 'Texto Puro', isDark: false, primary: '#000000', accent: '#000000', bg: '#ffffff', surface: '#ffffff', text: '#000000' },
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
+      quickReplies: ['Desfaz', 'Deixa bonito com tema escuro', 'Deixa em HTML puro com títulos'],
+    };
+  }
+
+  // Caso 2: HTML puro sem CSS, sem fonte, sem nada
+  if (wantsBareHtml) {
+    const bareBody = stripAllToHtmlBodyOnly(files.singleHtml);
+    const bareHtml = `<!doctype html>\n<html lang="pt-BR">\n<head>\n  <meta charset="UTF-8" />\n  <title>${escapeHtml(plan.customTitle)}</title>\n</head>\n<body>\n${bareBody}\n</body>\n</html>`;
+    const steps = makeSteps(
+      'Remoção completa de estilo (HTML puro)',
+      'Removidas todas as tags <style>, fontes externas, classes, cores, sombras, bordas, scripts e SVGs.',
+      plan,
+      t0
+    );
+    return {
+      reply: `Deixei **"${plan.customTitle}"** em **HTML puro**, sem CSS, sem fonte personalizada, sem cores, sem sombras e sem scripts — exatamente no padrão cru do navegador.\n\nSe quiser voltar atrás, diga **"desfaz"**; se quiser só o texto sem tags, diga **"somente texto"**.`,
+      files: { singleHtml: bareHtml, indexHtml: bareHtml, styleCss: '', scriptJs: '' },
+      plan: {
+        ...plan,
+        includedModules: ['HTML puro (sem estilo)'],
+        theme: { id: 'bare', name: 'HTML Puro', isDark: false, primary: '#000000', accent: '#000000', bg: '#ffffff', surface: '#ffffff', text: '#000000' },
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
+      quickReplies: ['Somente texto', 'Desfaz', 'Aplica tema claro minimalista'],
+    };
+  }
+
+  // Caso 3: Remoções combináveis ("sem fonte", "sem cor", "sem sombra", "sem borda", "sem animação", "sem botão", "sem svg/imagem", "sem js")
+  const noFont = /\b(sem\s+fonte|tira\s+(?:a\s+)?fonte|remove\s+(?:a\s+)?fonte|fonte\s+padrao|sem\s+tipografia)\b/.test(norm);
+  const noColor = /\b(sem\s+cor(?:es)?|tira\s+(?:as\s+)?cor(?:es)?|remove\s+(?:as\s+)?cor(?:es)?|preto\s+e\s+branco|sem\s+fundo|fundo\s+branco\s+puro)\b/.test(norm);
+  const noShadow = /\b(sem\s+sombra|tira\s+(?:a\s+|as\s+)?sombras?|sem\s+elevacao)\b/.test(norm);
+  const noBorder = /\b(sem\s+borda|tira\s+(?:a\s+|as\s+)?bordas?|sem\s+contorno|sem\s+caixa)\b/.test(norm);
+  const noAnim = /\b(sem\s+animacao|tira\s+(?:a\s+|as\s+)?animac|sem\s+movimento|sem\s+efeitos?)\b/.test(norm);
+  const noButton = /\b(sem\s+botao|sem\s+botoes|tira\s+(?:os?\s+)?bot[aoõ]es?|remove\s+(?:os?\s+)?bot[aoõ]es?)\b/.test(norm);
+  const noMedia = /\b(sem\s+(?:imagem|imagens|icone|icones|svg|grafico|desenho)|tira\s+(?:as?\s+)?(?:imagem|imagens|icones|svg))\b/.test(norm);
+  const noJs = /\b(sem\s+(?:js|javascript|script|interacao)|tira\s+(?:o\s+)?(?:js|javascript|script))\b/.test(norm);
+
+  if (!(noFont || noColor || noShadow || noBorder || noAnim || noButton || noMedia || noJs)) {
+    return null;
+  }
+
+  let nextFiles: GeneratedFiles = { ...files };
+  const applied: string[] = [];
+  const cssOverrides: string[] = [];
+
+  if (noFont) {
+    nextFiles = stripFontsFromHtmlAndCss(nextFiles);
+    cssOverrides.push('*, html, body { font-family: initial !important; }');
+    applied.push('sem fonte personalizada (fonte padrão do navegador)');
+  }
+  if (noColor) {
+    cssOverrides.push('*, body, .hero, .card, .panel, header, section, button, .btn { background: #ffffff !important; background-image: none !important; color: #000000 !important; }');
+    applied.push('sem cores/gradientes (preto no branco)');
+  }
+  if (noShadow) {
+    cssOverrides.push('* { box-shadow: none !important; text-shadow: none !important; }');
+    applied.push('sem sombras');
+  }
+  if (noBorder) {
+    cssOverrides.push('* { border: none !important; border-radius: 0 !important; outline: none !important; }');
+    applied.push('sem bordas/caixas');
+  }
+  if (noAnim) {
+    cssOverrides.push('* { animation: none !important; transition: none !important; transform: none !important; }');
+    applied.push('sem animações/efeitos');
+  }
+  if (noButton) {
+    const stripBtns = (h: string) => h.replace(/<button[\s\S]*?<\/button>/gi, '');
+    nextFiles = { ...nextFiles, singleHtml: stripBtns(nextFiles.singleHtml), indexHtml: stripBtns(nextFiles.indexHtml) };
+    applied.push('botões removidos');
+  }
+  if (noMedia) {
+    const stripMedia = (h: string) => h.replace(/<svg[\s\S]*?<\/svg>/gi, '').replace(/<img[^>]*>/gi, '');
+    nextFiles = { ...nextFiles, singleHtml: stripMedia(nextFiles.singleHtml), indexHtml: stripMedia(nextFiles.indexHtml) };
+    applied.push('ícones/SVGs/imagens removidos');
+  }
+  if (noJs) {
+    const stripJs = (h: string) => h.replace(/<script[\s\S]*?<\/script>/gi, '');
+    nextFiles = { ...nextFiles, singleHtml: stripJs(nextFiles.singleHtml), indexHtml: stripJs(nextFiles.indexHtml), scriptJs: '' };
+    applied.push('JavaScript removido');
+  }
+
+  if (cssOverrides.length > 0) {
+    nextFiles = applyCssToBoth(nextFiles, cssOverrides.join('\n'));
+  }
+
+  const steps = makeSteps('Limpeza seletiva aplicada', `Alterações aplicadas: ${applied.join('; ')}.`, plan, t0);
+  return {
+    reply: `Apliquei em **"${plan.customTitle}"**: **${applied.join(', ')}**.\n\nSe quiser tirar mais alguma coisa (ex.: *"sem css"*, *"somente texto"*) ou desfazer, é só pedir!`,
+    files: nextFiles,
+    plan: { ...plan, thinkingSteps: steps },
+    thinkingSteps: steps,
+    quickReplies: ['Somente texto', 'HTML puro sem nada', 'Desfaz'],
+  };
+}
+
+export function trySmartLivePatch(
+  raw: string,
+  norm: string,
+  files: GeneratedFiles,
+  plan: GenerationPlan,
+  t0: number
+): LivePatchResult | null {
+  // 0) Remoção radical / seletiva ("somente texto", "sem fonte", "sem css", "sem nada", "sem cor", etc.)
+  const stripResult = tryStripOrPlainPatch(norm, files, plan, t0);
+  if (stripResult) return stripResult;
+
+  const isGame = isGamePlan(plan);
+  const isDino = plan.blueprintId === 'dino_chrome' || /\bdino\b/i.test(plan.customTitle);
+
+  // 1) FINAL DE CHEGADA / LINHA DE CHEGADA / META DE VITÓRIA (em jogos!)
+  if (
+    isGame &&
+    /\b(final\s+de\s+chegada|linha\s+de\s+chegada|chegada|meta\s+(de\s+)?(vitoria|pontos?|metros?)?|bandeira\s+de\s+chegada|objetivo\s+final|trofeu|ganhar\s+ao\s+chegar|tela\s+de\s+vitoria|condicao\s+de\s+vitoria|vencer\s+em|ponto\s+final|chegar\s+no\s+fim|final\s+para\s+o\s+jogo|final\s+no\s+jogo)\b/.test(
+      norm
+    )
+  ) {
+    const goalScore = extractNumber(raw, isDino ? 300 : 100, 10, 50000);
+    const customMsgMatch = raw.match(/(?:mensagem|texto|dizendo)\s*[:\-]\s*(.+)$/i);
+    const victoryTitle = customMsgMatch ? customMsgMatch[1].trim() : '🏆 Você cruzou a chegada!';
+
+    const nextFiles = isDino
+      ? patchDinoFinishLine(files, goalScore, victoryTitle)
+      : patchUniversalGoalHud(files, goalScore, victoryTitle);
+
+    const detail = isDino
+      ? `Injetada faixa quadriculada "CHEGADA" no canvas do Dino + barra de progresso (meta: ${goalScore} pts) + confetes + fanfarra Web Audio + opção "Continuar no modo infinito".`
+      : `Injetada barra de progresso até ${goalScore} pts + modal de vitória + fanfarra Web Audio.`;
+    const steps = makeSteps('Linha de chegada adicionada', detail, plan, t0);
+
+    return {
+      reply: `Pronto! Adicionei um **final de chegada completo** em "${plan.customTitle}":\n- **Meta**: **${goalScore} pontos** (com barra de progresso ao vivo)\n- **Visual**: ${isDino ? 'arco/faixa quadriculada **CHEGADA** desenhada direto na pista quando você se aproxima' : 'barra de progresso no topo da tela'}\n- **Vitória**: confetes, fanfarra sonora, tempo total, botão **"Jogar novamente"** e **"Continuar no modo infinito"**!\n\nQuer mudar a distância (ex.: *"coloca chegada em 600"*), trocar a mensagem de vitória ou adicionar chuva/vidas/moedas?`,
+      files: nextFiles,
+      plan: {
+        ...plan,
+        includedModules: [...plan.includedModules.filter((m) => !m.includes('Chegada')), `Chegada (${goalScore} pts)`],
+        thinkingSteps: steps,
+      },
+      thinkingSteps: steps,
+      quickReplies: [`Chegada em ${goalScore * 2}`, 'Coloca 3 vidas', 'Coloca chuva no jogo'],
+    };
+  }
+
+  // 2) VELOCIDADE / DIFICULDADE NO JOGO DINO / JOGOS
+  if (isDino && /\b(mais\s+rapido|acelera|velocidade\s+2x|modo\s+dificil|mais\s+dificil|dificil|mais\s+devagar|lento|camera\s+lenta|modo\s+facil|mais\s+facil|facil)\b/.test(norm)) {
+    const harder = /\b(rapido|acelera|2x|dificil)\b/.test(norm);
+    const baseSpeed = harder ? '9.2' : '4.4';
+    const maxSpeed = harder ? '19.0' : '9.5';
+    const grav = harder ? '0.78' : '0.58';
+    const nextFiles = applyJsToBoth(files, (js) =>
+      js
+        .replace(/speed\s*=\s*[\d.]+;/g, `speed = ${baseSpeed};`)
+        .replace(/Math\.min\([\d.]+,\s*[\d.]+\s*\+/g, `Math.min(${maxSpeed}, ${baseSpeed} +`)
+        .replace(/dino\.vy\s*\+=\s*[\d.]+;/, `dino.vy += ${grav};`)
+    );
+    const steps = makeSteps('Ajuste de física/velocidade', `Velocidade base → ${baseSpeed}, máxima → ${maxSpeed}, gravidade → ${grav}.`, plan, t0);
+    return {
+      reply: harder
+        ? `Deixei **"${plan.customTitle}"** bem mais rápido e desafiador (velocidade inicial ${baseSpeed}, máxima ${maxSpeed})!`
+        : `Deixei **"${plan.customTitle}"** mais calmo e fácil de jogar (velocidade inicial ${baseSpeed}, máxima ${maxSpeed}).`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: harder ? ['Deixa mais fácil', 'Coloca 3 vidas'] : ['Deixa mais difícil', 'Coloca final de chegada'],
+    };
+  }
+
+  // 3) VIDAS / ESCUDO NO JOGO DINO
+  if (isDino && /\b(vidas?|escudo|invencivel|imortal)\b/.test(norm)) {
+    const lives = /\b(invencivel|imortal)\b/.test(norm) ? 99 : extractNumber(raw, 3, 1, 99);
+    const isShield = lives === 99;
+    const nextFiles = applyJsToBoth(files, (js) => {
+      if (js.includes('FORJA_LIVES')) {
+        return js.replace(/let FORJA_LIVES = \d+;/, `let FORJA_LIVES = ${lives};`).replace(/let FORJA_MAX_LIVES = \d+;/, `let FORJA_MAX_LIVES = ${lives};`);
+      }
+      let out = js.replace(
+        /let lastMilestone = 0;/,
+        `let lastMilestone = 0;\n  let FORJA_MAX_LIVES = ${lives};\n  let FORJA_LIVES = ${lives};\n  let forjaInvulnUntil = 0;\n  let forjaLivesEl = document.getElementById('forjaLivesBadge');\n  if (!forjaLivesEl) { forjaLivesEl = document.createElement('span'); forjaLivesEl.id = 'forjaLivesBadge'; forjaLivesEl.style.cssText = 'font-weight:700;font-size:13px;padding:3px 10px;border-radius:999px;background:rgba(244,63,94,.14);color:#e11d48;margin-left:8px;'; (curScoreEl.parentElement || document.body).appendChild(forjaLivesEl); }\n  function updateLivesUi(){ if(forjaLivesEl) forjaLivesEl.textContent = FORJA_MAX_LIVES>=99 ? '🛡 Invencível' : ('❤ '.repeat(Math.max(0, FORJA_LIVES)).trim() || '0'); }\n  updateLivesUi();`
+      );
+      out = out.replace(/lastMilestone = 0;/, `lastMilestone = 0;\n    FORJA_LIVES = FORJA_MAX_LIVES;\n    forjaInvulnUntil = 0;\n    updateLivesUi();`);
+      out = out.replace(
+        /if \(hit\(dino, o\)\) \{ draw\(\); endGame\(\); return; \}/,
+        `if (hit(dino, o)) { if (Date.now() < forjaInvulnUntil) continue; if (FORJA_MAX_LIVES >= 99) { forjaInvulnUntil = Date.now() + 800; beep(700, 0.06, 'sine', 0.05); continue; } FORJA_LIVES--; updateLivesUi(); beep(240, 0.14, 'square', 0.07); obstacles.splice(i, 1); if (FORJA_LIVES <= 0) { draw(); endGame(); return; } forjaInvulnUntil = Date.now() + 1100; continue; }`
+      );
+      return out;
+    });
+    const steps = makeSteps('Sistema de vidas injetado', isShield ? 'Modo invencível/escudo ativado.' : `${lives} vidas com invulnerabilidade curta pós-colisão.`, plan, t0);
+    return {
+      reply: isShield
+        ? `Ativei o **modo invencível / escudo** em "${plan.customTitle}"! Você atravessa obstáculos sem perder.`
+        : `Adicionei **${lives} vidas** com indicador ❤ no placar e 1,1s de proteção depois de cada batida!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+      quickReplies: ['Coloca final de chegada', 'Coloca estrelas no céu'],
+    };
+  }
+
+  // 4) BOTÃO DE PAUSA
+  if (isGame && /\b(pausa|pausar|pause)\b/.test(norm)) {
+    const clean = (h: string) => h.replace(/<!-- FORJA_PAUSE_START -->[\s\S]*?<!-- FORJA_PAUSE_END -->/g, '');
+    const snippet = `<!-- FORJA_PAUSE_START -->
+<button id="forjaPauseBtn" type="button" style="position:fixed;top:14px;right:14px;z-index:999;border:1px solid rgba(100,116,139,.3);border-radius:999px;padding:7px 14px;background:rgba(15,23,42,.85);color:#fff;font:700 12px system-ui,sans-serif;cursor:pointer;">⏸ Pausar (P)</button>
+<div id="forjaPauseLayer" style="display:none;position:fixed;inset:0;z-index:997;background:rgba(15,23,42,.55);backdrop-filter:blur(4px);align-items:center;justify-content:center;color:#fff;font:700 28px system-ui,sans-serif;">PAUSADO — clique em Retomar</div>
+<script>(function(){
+  var paused=false,btn=document.getElementById('forjaPauseBtn'),lay=document.getElementById('forjaPauseLayer');
+  var origRaf=window.requestAnimationFrame.bind(window), queue=[];
+  window.requestAnimationFrame=function(cb){ if(paused){queue.push(cb);return 0;} return origRaf(cb); };
+  function toggle(){ paused=!paused; lay.style.display=paused?'flex':'none'; btn.textContent=paused?'▶ Retomar (P)':'⏸ Pausar (P)'; if(!paused){var q=queue.slice();queue=[];q.forEach(origRaf);} }
+  btn.onclick=toggle;
+  addEventListener('keydown',function(e){ if(e.code==='KeyP'||e.code==='Escape'){toggle();} });
+})();</script>
+<!-- FORJA_PAUSE_END -->`;
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(clean(files.singleHtml), snippet),
+      indexHtml: injectBeforeBodyClose(clean(files.indexHtml), snippet),
+    };
+    const steps = makeSteps('Sistema de pausa injetado', 'Botão + atalho P/Esc pausando o loop requestAnimationFrame.', plan, t0);
+    return {
+      reply: `Adicionei o botão **⏸ Pausar** no canto superior direito (também funciona apertando **P** ou **Esc**)!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // 5) EFEITOS ATMOSFÉRICOS (CHUVA / NEVE / ESTRELAS / CORAÇÕES / CONFETE)
+  if (/\b(chuva|chover|neve|nevar|estrelas?|ceu\s+estrelado|coracao|coracoes\s+(voando|flutuando|caindo|subindo)|confete|particulas)\b/.test(norm)) {
+    const fx: 'rain' | 'snow' | 'stars' | 'hearts' | 'confetti' = /\b(chuva|chover)\b/.test(norm)
+      ? 'rain'
+      : /\b(neve|nevar)\b/.test(norm)
+      ? 'snow'
+      : /\b(estrelas?|estrelado)\b/.test(norm)
+      ? 'stars'
+      : /\b(confete)\b/.test(norm)
+      ? 'confetti'
+      : 'hearts';
+    const fxName = { rain: 'chuva', snow: 'neve', stars: 'estrelas cintilantes', hearts: 'corações flutuando', confetti: 'confete colorido' }[fx];
+    const nextFiles = patchWeatherOverlay(files, fx);
+    const steps = makeSteps('Efeito visual animado', `Overlay canvas de ${fxName} injetado.`, plan, t0);
+    return {
+      reply: `Ativei o efeito animado de **${fxName}** por toda a tela em "${plan.customTitle}"!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // 6) ADICIONAR UM MOTIVO / ITEM / FRASE PERSONALIZADA ("adiciona o motivo: você me faz rir")
+  const addItemMatch = raw.match(/(?:adiciona|coloca|bota|poe|insere)\s+(?:o\s+motivo|um\s+motivo|a\s+frase|uma\s+frase|o\s+item|um\s+item|uma\s+lembranca)\s*[:\-]?\s*(.+)$/i);
+  if (addItemMatch && addItemMatch[1].trim().length >= 2) {
+    const txt = addItemMatch[1].trim().replace(/^["“]|["”]$/g, '');
+    const cardHtml = `<div style="max-width:860px;margin:12px auto;padding:16px 20px;border-radius:14px;border:1px solid rgba(100,116,139,.25);background:var(--surface,#fff);color:var(--text,#0f172a);font-family:system-ui,sans-serif;font-weight:500;">${escapeHtml(txt)}</div>`;
+    const nextFiles: GeneratedFiles = {
+      ...files,
+      singleHtml: injectBeforeBodyClose(files.singleHtml, cardHtml),
+      indexHtml: injectBeforeBodyClose(files.indexHtml, cardHtml),
+    };
+    const steps = makeSteps('Conteúdo personalizado inserido', `Adicionado bloco com "${txt}".`, plan, t0);
+    return {
+      reply: `Adicionei **"${txt}"** direto na página "${plan.customTitle}"! Quer adicionar mais alguma frase, seção ou foto?`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // 7) ATUALIZAR DATA DO CONTADOR ("muda a data para 12/06/2023")
+  const dateMatch = raw.match(/(?:muda|troca|altera|coloca|define)\s+(?:a\s+)?data\s+(?:para|pra|pro)?\s*(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/i);
+  if (dateMatch) {
+    const d = dateMatch[1].padStart(2, '0');
+    const m = dateMatch[2].padStart(2, '0');
+    const y = dateMatch[3].length === 2 ? `20${dateMatch[3]}` : dateMatch[3];
+    const iso = `${y}-${m}-${d}T00:00:00`;
+    const br = `${d}/${m}/${y}`;
+    const patch = (s: string) =>
+      s
+        .replace(/value="\d{4}-\d{2}-\d{2}"/g, `value="${y}-${m}-${d}"`)
+        .replace(/"\d{4}-\d{2}-\d{2}T00:00:00"/g, `"${iso}"`)
+        .replace(/(<span[^>]*id="dateBadge"[^>]*>)[^<]*(<\/span>)/i, `$1${br}$2`);
+    const nextFiles: GeneratedFiles = {
+      singleHtml: patch(files.singleHtml),
+      indexHtml: patch(files.indexHtml),
+      styleCss: files.styleCss,
+      scriptJs: patch(files.scriptJs),
+    };
+    const steps = makeSteps('Data atualizada', `Contador sincronizado para ${br}.`, plan, t0);
+    return {
+      reply: `Atualizei a data especial de "${plan.customTitle}" para **${br}** — o contador já está recalculando automaticamente!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // 8) ADICIONAR SEÇÕES INTERATIVAS EM SITES ("adiciona carta de amor", "coloca linha do tempo", "adiciona galeria de fotos")
+  if (/\b(adiciona|adicionar|coloca|colocar|bota|botar|poe|insere|cria)\b/.test(norm)) {
+    const wantSection: string | null = /\b(carta|cartinha|declaracao)\b/.test(norm)
+      ? 'carta'
+      : /\b(linha\s+do\s+tempo|timeline)\b/.test(norm)
+      ? 'linha_tempo'
+      : /\b(galeria|fotos?|album)\b/.test(norm)
+      ? 'fotos'
+      : /\b(contador\s+de\s+dias|dias\s+juntos|contagem\s+regressiva)\b/.test(norm)
+      ? 'contador'
+      : /\b(motivos|razoes)\b/.test(norm)
+      ? 'motivos'
+      : /\b(quiz)\b/.test(norm)
+      ? 'quiz'
+      : null;
+
+    if (wantSection) {
+      const built = buildSectionSnippet(wantSection, plan.customTitle);
+      if (built) {
+        if (files.singleHtml.includes(`id="${built.id}"`)) {
+          return {
+            reply: `A seção **${built.label}** já existe em "${plan.customTitle}"! Você pode pedir para trocar os textos ou adicionar itens dentro dela.`,
+            files,
+            plan,
+            thinkingSteps: makeSteps('Verificação', `Seção ${built.id} já presente no documento.`, plan, t0),
+          };
+        }
+        const nextFiles: GeneratedFiles = {
+          ...files,
+          singleHtml: injectBeforeBodyClose(files.singleHtml, built.html),
+          indexHtml: injectBeforeBodyClose(files.indexHtml, built.html),
+        };
+        const steps = makeSteps('Nova seção injetada', `Adicionada seção interativa "${built.label}".`, plan, t0);
+        return {
+          reply: `Adicionei a seção **${built.label}** em "${plan.customTitle}" — já está funcional na prévia ao lado!`,
+          files: nextFiles,
+          plan: {
+            ...plan,
+            includedModules: [...plan.includedModules, built.label],
+            thinkingSteps: steps,
+          },
+          thinkingSteps: steps,
+        };
+      }
+    }
+  }
+
+  // 9) ESTILO ROMÂNTICO / FONTE CURSIVA / GLASSMORPHISM
+  if (/\b(fonte\s+cursiva|letra\s+cursiva|mais\s+romantico|estilo\s+romantico|efeito\s+vidro|glass|glassmorphism)\b/.test(norm)) {
+    const isGlass = /\b(vidro|glass|glassmorphism)\b/.test(norm);
+    const extraCss = isGlass
+      ? `.panel, .card, .hero, .mini-card { backdrop-filter: blur(14px) !important; background: rgba(255,255,255,0.16) !important; border: 1px solid rgba(255,255,255,0.28) !important; }`
+      : `h1, h2 { font-family: Georgia, 'Times New Roman', serif !important; font-style: italic !important; letter-spacing: 0.01em !important; }`;
+    const nextFiles = applyCssToBoth(files, extraCss);
+    const steps = makeSteps('Estilo refinado', isGlass ? 'Aplicado efeito glassmorphism translúcido.' : 'Aplicada tipografia editorial/romântica itálica.', plan, t0);
+    return {
+      reply: isGlass
+        ? `Apliquei o efeito de **vidro translúcido (glassmorphism)** nos cartões de "${plan.customTitle}"!`
+        : `Apliquei uma **fonte editorial romântica** nos títulos de "${plan.customTitle}"!`,
+      files: nextFiles,
+      plan: { ...plan, thinkingSteps: steps },
+      thinkingSteps: steps,
+    };
+  }
+
+  // 10) REMOVER SEÇÃO ("tira/remove a seção de fotos", "remove os corações")
+  const rmMatch = norm.match(/\b(?:remove|tira|apaga|exclui)\s+(?:o\s+|a\s+|os\s+|as\s+)?(?:secao\s+de\s+|efeito\s+de\s+)?(fotos?|galeria|carta|linha\s+do\s+tempo|timeline|contador|motivos|quiz|coracoes|chuva|neve|estrelas?|confete)\b/);
+  if (rmMatch) {
+    const target = rmMatch[1];
+    let rx: RegExp | null = null;
+    if (/corac|chuva|neve|estrel|confete/.test(target)) {
+      rx = /<!-- FORJA_FX_START -->[\s\S]*?<!-- FORJA_FX_END -->|<div id="floatingLayer"[^>]*><\/div>/g;
+    } else if (/foto|galeria/.test(target)) {
+      rx = /<section[^>]*(?:id="forjaSecFotos"|id="sec-fotos")[\s\S]*?<\/section>/gi;
+    } else if (/carta/.test(target)) {
+      rx = /<section[^>]*(?:id="forjaSecCarta"|id="sec-carta")[\s\S]*?<\/section>/gi;
+    } else if (/linha|timeline/.test(target)) {
+      rx = /<section[^>]*(?:id="forjaSecTimeline"|id="sec-timeline")[\s\S]*?<\/section>/gi;
+    } else if (/contador/.test(target)) {
+      rx = /<section[^>]*(?:id="forjaSecContador"|id="sec-contador")[\s\S]*?<\/section>/gi;
+    } else if (/motivos/.test(target)) {
+      rx = /<section[^>]*(?:id="forjaSecMotivos"|id="sec-motivos")[\s\S]*?<\/section>/gi;
+    } else if (/quiz/.test(target)) {
+      rx = /<section[^>]*(?:id="forjaSecQuiz"|id="sec-quiz")[\s\S]*?<\/section>/gi;
+    }
+    if (rx) {
+      const hasSingle = rx.test(files.singleHtml);
+      rx.lastIndex = 0;
+      const hasIndex = rx.test(files.indexHtml);
+      rx.lastIndex = 0;
+      if (hasSingle || hasIndex) {
+        const nextFiles: GeneratedFiles = {
+          ...files,
+          singleHtml: files.singleHtml.replace(rx, ''),
+          indexHtml: files.indexHtml.replace(rx, ''),
+        };
+        const steps = makeSteps('Seção/efeito removido', `Removido "${target}" do código ativo.`, plan, t0);
+        return {
+          reply: `Removi **${target}** de "${plan.customTitle}". Se mudou de ideia, é só dizer **"desfaz"**!`,
+          files: nextFiles,
+          plan: { ...plan, thinkingSteps: steps },
+          thinkingSteps: steps,
+        };
+      }
+    }
+  }
+
+  return null;
+}

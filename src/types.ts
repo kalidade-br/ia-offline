@@ -55,6 +55,26 @@ export interface GenerationPlan {
   thinkingSteps?: ThinkingStep[];
 }
 
+export type BriefKind = 'romantic' | 'birthday' | 'wedding' | 'tribute' | 'business' | 'portfolio' | 'custom_site';
+
+export interface PendingBrief {
+  kind: BriefKind;
+  originalPrompt: string;
+  recipientName?: string;
+  senderName?: string;
+  specialDate?: string;
+  durationLabel?: string;
+  customTitle?: string;
+  customMessage?: string;
+  sections: string[];
+  stylePref?: string;
+  goal?: string;
+  businessType?: string;
+  extraNotes: string[];
+  askedSlots: string[];
+  rounds: number;
+}
+
 export interface ChatMessage {
   id: string;
   role: 'user' | 'assistant';
@@ -62,8 +82,36 @@ export interface ChatMessage {
   timestamp: number;
   kind?: 'build' | 'edit' | 'chat';
   thinkingSteps?: ThinkingStep[];
+  quickReplies?: string[];
   plan?: GenerationPlan;
   files?: GeneratedFiles;
+}
+
+export interface MemoryFact {
+  key: string;
+  label: string;
+  value: string;
+  sourceText: string;
+  timestamp: number;
+}
+
+export interface MemoryAction {
+  kind: 'build' | 'edit' | 'undo' | 'brief' | 'chat';
+  summary: string;
+  detail?: string;
+  timestamp: number;
+}
+
+export interface ConversationMemory {
+  facts: MemoryFact[];
+  actions: MemoryAction[];
+  preferences: string[];
+  currentGoal?: string;
+  lastTopic?: string;
+  lastUserMessage?: string;
+  lastAssistantOffer?: string;
+  entities: string[];
+  updatedAt: number;
 }
 
 export interface ConversationThread {
@@ -71,6 +119,8 @@ export interface ConversationThread {
   title: string;
   updatedAt: number;
   mode: OutputMode;
+  pendingBrief?: PendingBrief | null;
+  memory?: ConversationMemory;
   messages: ChatMessage[];
 }
 
